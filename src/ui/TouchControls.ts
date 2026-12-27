@@ -83,6 +83,10 @@ body.hb-touch-active #hb-stick-hint { display:none; }
 /* short viewports (iPhone Safari with its toolbars: ~340-400 px tall): shrink the cluster so it stays under the cash/weapon HUD */
 @media (max-height: 400px) { #hb-touch-btns, #hb-touch-phonepad { transform:scale(.84); transform-origin:100% 100%; } #hb-touch-top .hb-tbtn { height:38px; min-width:46px; padding:0 10px; } }
 @media (max-height: 350px) { #hb-touch-btns, #hb-touch-phonepad { transform:scale(.72); } }
+@media (orientation: portrait) {
+  body.hb-touch .hb-sound-hint { bottom:calc(env(safe-area-inset-bottom) + 260px) !important; }
+  body.hb-touch:not(.hb-portrait-ok) .hb-sound-hint { display:none !important; }
+}
 @media (orientation: portrait) { body.hb-touch:not(.hb-portrait-ok) #hb-rotate { display:flex; } }
 body.hb-touch #controls { display:none !important; }
 `;
@@ -352,6 +356,8 @@ export class TouchControls implements System {
     this.owned.clear(); this.held.clear(); this.stickId = this.lookId = -1; this.ax = this.ay = 0;
     this.game.input.stickX = this.game.input.stickY = 0;
     if (this.stickEl) this.stickEl.style.display = 'none';
+    const chat = (this.game as any).chat;
+    if (chat?.active && chat.openChat) { chat.openChat(); return; }
     this.chatEl.classList.add('open');
     this.chatInput.value = '';
     this.chatInput.focus();

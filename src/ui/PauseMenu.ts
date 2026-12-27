@@ -250,7 +250,7 @@ export class PauseMenu implements System {
 
   private canOpen() {
     const g = this.game;
-    return g.started && !g.dead && !(g as any).photoMode?.active && !(g as any).save?.mode
+    return g.started && !g.dead && !(g as any).chat?.isOpen && !(g as any).photoMode?.active && !(g as any).save?.mode
       && !(g as any).wardrobe?.isOpen && !(g as any).gunShop?.isOpen;
   }
 

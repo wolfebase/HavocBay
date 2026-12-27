@@ -1,10 +1,11 @@
 /**
- * S3907 - Crown Heights Kite Armada: the gust is the lift.
- * A stone kite front on the pavement east of street x=328. One offer
- * starts a 180 s armada for PAY.petty; a tap launches a kite only
- * while a gust holds the line - a calm launch costs 10 s, a kite that
- * sinks to the ground is lost and raises heat. Six clean lifts bank
- * PAY.gig. Gusts are a local cycle biased by game.weather.wind.
+ * S4408 - Crown Heights Kite Armada: the chain is the armada.
+ * A stone kite front on the pavement east of street x=328, with one
+ * chain rail merged into the front. One offer starts a 150 s armada
+ * for PAY.petty. Tug only at the chain head: the head kite is pulled
+ * in along the rail and the next kite becomes the head. A tug on a
+ * mid-chain (already pulled) kite costs 10 s. Six clean chain starts
+ * bank PAY.job.
  */
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -17,8 +18,8 @@ import { PAY } from './Bank';
 import type { Vehicle } from '../entities/Vehicle';
 
 const CX = 340, CZ = -296;
-const NEAR = 300, DURATION = 180, N = 6, CLEAN_HEIGHT = 13;
-const GUST_MIN = 0.55;
+const NEAR = 300, DURATION = 150, N = 6, PULL_TIME = 1.6;
+const RAIL_X = 339.3, RAIL_Y = 3.5;
 const _m = new THREE.Matrix4();
 const _q = new THREE.Quaternion();
 const _q2 = new THREE.Quaternion();
@@ -27,9 +28,8 @@ const _v = new THREE.Vector3();
 const _dir = new THREE.Vector3();
 const _up = new THREE.Vector3(0, 1, 0);
 const _mid = new THREE.Vector3();
-const _s = new THREE.Vector3(1, 1, 1);
 
-interface Kite { ax: number; az: number; y: number; vy: number; state: 'idle' | 'flying' | 'done'; phase: number; }
+interface Kite { station: number; prog: number; phase: number; }
 
 export class CrownKiteArmada implements System {
   static anchor = { x: CX, z: CZ, r: 60 };
@@ -43,8 +43,7 @@ export class CrownKiteArmada implements System {
   private active = false;
   private timeLeft = 0;
   private clean = 0;
-  private launchCd = 0;
-  private gust = 0.2;
+  private pullT = 0;
   private lampMat: THREE.MeshStandardMaterial | null = null;
   private kiteMesh: THREE.Mesh | null = null;
   private kiteGeo: THREE.BufferGeometry | null = null;
@@ -60,11 +59,11 @@ export class CrownKiteArmada implements System {
     (game as any).crownKiteArmada = this;
     this.group.name = 'crown-kite-armada';
     game.gfx.scene.add(this.group);
-    for (let i = 0; i < N; i++) this.kites.push({ ax: 339.2, az: CZ - 6 + i * 2.4, y: 2.2, vy: 0, state: 'idle', phase: i * 1.37 });
+    for (let i = 0; i < N; i++) this.kites.push({ station: CZ - 5 + i * 2, prog: 0, phase: i * 1.37 });
     this.build();
     this.ring = inst.add('ring', { x: CX, y: 0.05, z: CZ, scale: 3, color: 0xffd23f, owner: this.group });
     try {
-      this.car = this.game.spawnVehicle('sedan', new THREE.Vector3(334.5, 0.9, -302), 0, 0x1f8f4a);
+      this.car = this.game.spawnVehicle('sedan', new THREE.Vector3(338.8, 0.9, -303.5), 0, 0x1f8f4a);
       this.car.input.handbrake = true;
     } catch { this.car = null; }
     this.hud = document.createElement('div');
@@ -76,8 +75,8 @@ export class CrownKiteArmada implements System {
       if (phone && typeof phone.registerApp === 'function') phone.registerApp({
         key: 'crownkites', name: 'KITE ARMADA', glyph: 'K', bg: '#c0392b',
         rows: () => [
-          { t: 'Crown Kite Armada', s: this.active ? `${this.clean}/6 clean lifts - ${Math.ceil(this.timeLeft)}s - ${this.gust >= GUST_MIN ? 'GUST HOLDS' : 'calm'}` : `${PAY.petty} entry, 6 clean lifts pay ${PAY.gig}`, c: '#ffd23f' },
-          { t: this.active ? (this.gust >= GUST_MIN ? 'Launch a kite on the gust' : 'Wait for a gust') : 'Start an armada', s: this.active ? 'Tap only while a gust holds' : '180 seconds, ride the weather', act: () => { if (!this.active) this.start(); else this.launch(); } },
+          { t: 'Crown Kite Armada', s: this.active ? `${this.clean}/6 chain starts - ${Math.ceil(this.timeLeft)}s - tug the head only` : `${PAY.petty} entry, 6 chain starts pay ${PAY.job}`, c: '#ffd23f' },
+          { t: this.active ? 'Tug the chain head' : 'Start an armada', s: this.active ? 'Mid-chain tugs cost 10 s' : '150 seconds, run the chain down the rail', act: () => { if (!this.active) this.start(); else this.tugHead(); } },
         ],
       });
     } catch { /* phone optional */ }
@@ -123,6 +122,14 @@ export class CrownKiteArmada implements System {
     this.part(parts, pole, CX - 0.4, 3.25, CZ - 6.4, 0, 0, 0, DARK);
     sized(1.5, 0.9, 0.06, CX - 1.15, 5.9, CZ - 6.4, GREEN);
     sized(0.12, 0.12, 0.12, CX - 0.4, 6.55, CZ - 6.4, GOLD);
+    // Chain rail: one bar + six station posts, merged into the front.
+    sized(0.18, 0.18, 12.4, RAIL_X, RAIL_Y, CZ, GOLD);
+    sized(0.14, 0.14, 12.4, RAIL_X, RAIL_Y - 0.28, CZ, DARK);
+    for (let i = 0; i < N; i++) {
+      const z = CZ - 5 + i * 2;
+      sized(0.14, RAIL_Y, 0.14, RAIL_X, RAIL_Y / 2, z, DARK);
+      sized(0.3, 0.08, 0.3, RAIL_X, RAIL_Y + 0.14, z, GREEN);
+    }
     const geo = mergeGeometries(parts, false);
     parts.forEach((g) => g.dispose());
     if (geo) {
@@ -170,57 +177,58 @@ export class CrownKiteArmada implements System {
     this.kiteMesh.castShadow = false;
     this.kiteMesh.visible = false;
     this.group.add(this.kiteMesh);
-    // At most 6 PropKit props: neon, sign, stall, lamp, floodlight, cones.
+    // At most 6 PropKit props: neon, stall, lamp, floodlight, cones, barrier.
     props.add(this.group, 'neon', { x: CX - 0.55, y: 3.2, z: CZ, rotY: -Math.PI / 2, text: 'KITE', color: 0xffd23f });
-    props.add(this.group, 'sign', { x: CX + 1, z: CZ - 5.5, rotY: -Math.PI / 2, text: 'KITE ARMADA', color: 0x1f8f4a });
     props.add(this.group, 'stall', { x: CX + 2, z: CZ - 6.5, rotY: -Math.PI / 2, text: 'KITE RIGS', color: 0x1f8f4a });
-    props.add(this.group, 'lamp', { x: CX - 1.2, z: CZ - 3.8 });
+    props.add(this.group, 'lamp', { x: CX - 1.2, z: CZ + 2.8 });
     props.add(this.group, 'floodlight', { x: CX + 2, z: CZ + 3.5, rotY: -Math.PI / 2, color: 0xffd23f });
     props.add(this.group, 'cones', { x: CX + 1, z: CZ + 4.8, rotY: -Math.PI / 2, color: 0xffd23f });
+    props.add(this.group, 'barrier', { x: CX - 1.2, z: CZ - 4.5, rotY: Math.PI / 2, color: 0x1f8f4a });
   }
 
   busy(): boolean { return this.active; }
 
   start() {
     if (this.active || this.disposed) return;
-    if (!charge(this.game, PAY.petty, 'kite armada entry')) { this.game.hud.toast('NOT ENOUGH CASH', `${PAY.petty} dollars to fly the armada`); return; }
-    this.active = true; this.timeLeft = DURATION; this.clean = 0; this.launchCd = 0;
-    for (const k of this.kites) { k.y = 2.2; k.vy = 0; k.state = 'idle'; }
+    if (!charge(this.game, PAY.petty, 'kite armada entry')) { this.game.hud.toast('NOT ENOUGH CASH', `${PAY.petty} dollars to run the chain`); return; }
+    this.active = true; this.timeLeft = DURATION; this.clean = 0; this.pullT = 0;
+    for (const k of this.kites) k.prog = 0;
     if (this.kiteMesh) this.kiteMesh.visible = true;
-    this.game.hud.toast('KITE ARMADA', 'Launch only while a gust holds the line');
-    this.game.bus.emit('mission', { kind: 'start', id: 'crown-kite-armada', text: 'Ride the gusts - six clean lifts' });
+    this.game.hud.toast('KITE ARMADA', 'Tug the chain head - the next kite follows');
+    this.game.bus.emit('mission', { kind: 'start', id: 'crown-kite-armada', text: 'Tug the chain head - six clean starts' });
     this.playSound('bong_001');
   }
 
   stop() { if (this.active) this.end(false); }
 
-  private launch() {
-    if (!this.active || this.launchCd > 0 || this.disposed) return;
-    const k = this.kites.find((x) => x.state === 'idle');
-    if (!k) { this.game.hud.toast('ALL KITES UP', 'Wait for a kite to land clean'); return; }
-    this.launchCd = 1;
-    k.state = 'flying'; k.vy = 0;
-    if (this.gust < GUST_MIN) {
-      this.timeLeft -= 10;
-      this.game.hud.toast('CALM LAUNCH', '-10 s - wait for a gust next time');
-      this.playSound('error_004');
-    } else {
-      this.game.hud.toast('GUST LIFT', 'Kite on the line - hold the gust');
-      this.playSound('confirmation_001');
-    }
+  private headIndex(): number { for (let i = 0; i < N; i++) if (this.kites[i].prog < 1) return i; return -1; }
+
+  private tugHead() {
+    if (!this.active || this.pullT > 0 || this.disposed) return;
+    const hi = this.headIndex();
+    if (hi < 0) return;
+    this.pullT = PULL_TIME;
+    this.playSound('whoosh_001');
+  }
+
+  private tugMid() {
+    if (!this.active || this.pullT > 0 || this.disposed) return;
+    this.timeLeft -= 10;
+    this.game.hud.toast('MID-CHAIN TUG', '-10 s - tug the head only');
+    this.playSound('error_004');
   }
 
   private end(banked: boolean) {
-    this.active = false; this.setHud('');
+    this.active = false; this.setHud(''); this.pullT = 0;
     if (this.kiteMesh) this.kiteMesh.visible = false;
-    for (const k of this.kites) { k.state = 'idle'; k.y = 2.2; k.vy = 0; }
+    for (const k of this.kites) k.prog = 0;
     if (banked) {
-      this.game.bus.emit('cash', { amount: PAY.gig, reason: 'kite armada - six clean lifts' });
-      this.game.hud.toast('ARMADA BANKED', `+${PAY.gig} dollars - six clean lifts`);
+      this.game.bus.emit('cash', { amount: PAY.job, reason: 'kite armada - six clean chain starts' });
+      this.game.hud.toast('ARMADA BANKED', `+${PAY.job} dollars - six clean chain starts`);
       this.game.bus.emit('mission', { kind: 'pass', id: 'crown-kite-armada' });
       this.playSound('confirmation_002');
     } else {
-      this.game.hud.toast('ARMADA OVER', `${this.clean}/6 clean lifts`);
+      this.game.hud.toast('ARMADA OVER', `${this.clean}/6 clean chain starts`);
       this.game.bus.emit('mission', { kind: 'fail', id: 'crown-kite-armada' });
     }
   }
@@ -234,32 +242,20 @@ export class CrownKiteArmada implements System {
     this.lastHud = s; this.hud.textContent = s; this.hud.style.display = s ? '' : 'none';
   }
 
-  private updateGust(dt: number) {
-    const phase = (this.game.time % 22) / 22;
-    let target = phase < 0.4 ? 1 : 0.15;
-    const w = (this.game as any).weather?.wind as THREE.Vector3 | undefined;
-    if (w) { const mag = Math.hypot(w.x, w.z); if (mag > 4.5) target = Math.min(1, target + 0.15); else if (mag < 2) target = Math.max(0.1, target - 0.1); }
-    this.gust += (target - this.gust) * Math.min(1, dt * 0.9);
-  }
-
-  private stepKites(dt: number, t: number) {
-    for (const k of this.kites) {
-      if (k.state === 'idle') { k.y += (2.2 - k.y) * Math.min(1, dt * 3); continue; }
-      if (k.state === 'done') { k.y += (2.2 - k.y) * Math.min(1, dt * 2); if (k.y < 2.6) k.state = 'idle'; continue; }
-      if (this.gust >= GUST_MIN) k.vy = Math.min(6, k.vy + (this.gust * 14 - 3) * dt);
-      else k.vy = Math.max(-5, k.vy - 6 * dt);
-      k.y += k.vy * dt;
-      if (k.y >= CLEAN_HEIGHT) {
-        k.state = 'done'; k.vy = 0; this.clean++;
-        this.game.hud.toast(`CLEAN LIFT ${this.clean}/6`, this.clean >= 6 ? 'Armada banked!' : 'Held the gust');
-        this.playSound('confirmation_001');
-        if (this.clean >= 6) { this.end(true); return; }
-      } else if (k.y <= 1.0) {
-        k.state = 'idle'; k.y = 1; k.vy = 0;
-        try { this.game.wanted.addHeat(40); } catch { /* heat optional */ }
-        this.game.hud.toast('KITE LOST', 'It sank in the calm - heat rising');
-        this.playSound('error_004');
-      }
+  private stepChain(dt: number) {
+    if (this.pullT <= 0) return;
+    const hi = this.headIndex();
+    if (hi < 0) { this.pullT = 0; return; }
+    this.pullT -= dt;
+    const k = this.kites[hi];
+    const remaining = Math.max(0, this.pullT) / PULL_TIME;
+    k.prog = 1 - remaining * remaining * (3 - 2 * remaining);
+    if (this.pullT <= 0) {
+      k.prog = 1;
+      this.clean++;
+      this.game.hud.toast(`CHAIN START ${this.clean}/6`, this.clean >= 6 ? 'Armada banked!' : 'The next kite is the head');
+      this.playSound('confirmation_001');
+      if (this.clean >= 6) this.end(true);
     }
   }
 
@@ -270,19 +266,19 @@ export class CrownKiteArmada implements System {
     let o = 0;
     for (let i = 0; i < N; i++) {
       const k = this.kites[i];
-      const sway = Math.sin(t * 1.6 + k.phase) * 0.5;
-      const kx = k.ax - Math.max(0, k.y - 2.2) * 0.32 + sway * 0.3;
-      const ky = Math.max(1.1, k.y);
-      const kz = k.az + sway * 0.4;
-      _e.set(Math.sin(t * 1.4 + k.phase) * 0.18, Math.sin(t * 0.9 + k.phase) * 0.3, 0.25);
+      const sway = Math.sin(t * 1.6 + k.phase) * (1 - k.prog) * 0.4;
+      const kx = RAIL_X - 0.1 - k.prog * 0.7 + sway * 0.3;
+      const ky = 2.2 + k.prog * 1.3 + Math.sin(t * 2 + k.phase) * 0.08 * (1 - k.prog);
+      const kz = k.station + sway * 0.4;
+      _e.set(Math.sin(t * 1.4 + k.phase) * 0.18 * (1 - k.prog), Math.sin(t * 0.9 + k.phase) * 0.3 * (1 - k.prog), 0.25);
       _q.setFromEuler(_e);
       for (let v = 0; v < this.bodyCount; v++) {
         _v.set(this.bodyBase[v * 3], this.bodyBase[v * 3 + 1], this.bodyBase[v * 3 + 2]).applyQuaternion(_q);
         arr[o * 3] = kx + _v.x; arr[o * 3 + 1] = ky + _v.y; arr[o * 3 + 2] = kz + _v.z; o++;
       }
-      _dir.set(kx - k.ax, ky - 1.0, kz - k.az);
+      _dir.set(kx - RAIL_X, ky - RAIL_Y, kz - k.station);
       const len = Math.max(0.1, _dir.length()); _dir.multiplyScalar(1 / len);
-      _mid.set((kx + k.ax) / 2, (ky + 1.0) / 2, (kz + k.az) / 2);
+      _mid.set((kx + RAIL_X) / 2, (ky + RAIL_Y) / 2, (kz + k.station) / 2);
       _q2.setFromUnitVectors(_up, _dir);
       _m.compose(_mid, _q2, _v.set(1, len, 1));
       for (let v = 0; v < this.strBase.length / 3; v++) {
@@ -300,23 +296,34 @@ export class CrownKiteArmada implements System {
     this.group.visible = true;
     const d = Math.min(dt, 0.05);
     const t = this.game.time;
-    if (this.lampMat) this.lampMat.emissiveIntensity = 0.7 + Math.sin(t * 2.4) * 0.45 + (this.gust >= GUST_MIN ? 0.5 : 0);
-    this.updateGust(d);
-    if (this.launchCd > 0) this.launchCd -= d;
+    if (this.lampMat) this.lampMat.emissiveIntensity = 0.7 + Math.sin(t * 2.4) * 0.45 + (this.active ? 0.5 : 0);
     const p = this.game.player.position;
-    const pNear = (p.x - CX) ** 2 + (p.z - CZ) ** 2 < 49 && !this.game.player.vehicle && !this.game.dead;
+    const onFoot = !this.game.player.vehicle && !this.game.dead;
+    const pNear = onFoot && (p.x - CX) ** 2 + (p.z - CZ) ** 2 < 49;
     if (this.active) {
       this.timeLeft -= d;
-      this.stepKites(d, t);
-      if (!this.active) return; // end(true) inside stepKites
+      this.stepChain(d);
+      if (!this.active) return; // end(true) inside stepChain
       if (this.timeLeft <= 0) { this.end(false); return; }
       if (this.kiteMesh) this.drawKites(t);
-      this.setHud(this.gust >= GUST_MIN ? `GUST HOLDS - launch! ${this.clean}/6 - ${Math.ceil(this.timeLeft)}s` : `Calm - wait for a gust ${this.clean}/6 - ${Math.ceil(this.timeLeft)}s`);
-      if (pNear) (this.game as any).interact?.offer({
-        id: 'crown-kite-launch', x: CX, y: 1, z: CZ, r: 7, priority: 5,
-        label: this.gust >= GUST_MIN ? `Launch a kite - gust holds, ${this.clean}/6` : `Launch in the calm - -10 s, ${this.clean}/6`,
-        act: () => this.launch(),
-      });
+      this.setHud(`Tug the chain head - ${this.clean}/6 - ${Math.ceil(this.timeLeft)}s`);
+      const hi = this.headIndex();
+      if (onFoot && hi >= 0) {
+        const head = this.kites[hi];
+        (this.game as any).interact?.offer({
+          id: 'crown-kite-head', x: RAIL_X, y: 1, z: head.station, r: 3.5, priority: 6,
+          label: this.pullT > 0 ? 'Chain is pulling...' : `Tug the chain head - ${this.clean}/6`,
+          act: () => this.tugHead(),
+        });
+      }
+      for (let i = 0; i < N; i++) {
+        if (this.kites[i].prog < 1) continue;
+        (this.game as any).interact?.offer({
+          id: `crown-kite-mid-${i}`, x: RAIL_X, y: 1, z: this.kites[i].station, r: 3, priority: 3,
+          label: 'Tug mid-chain - -10 s',
+          act: () => this.tugMid(),
+        });
+      }
     } else {
       this.setHud(pNear ? `Kite armada - ${PAY.petty} dollars entry` : '');
       if (pNear) (this.game as any).interact?.offer({
@@ -329,7 +336,7 @@ export class CrownKiteArmada implements System {
   }
 
   debug() {
-    return { active: this.active, visible: this.group.visible, gust: Math.round(this.gust * 100) / 100, clean: this.clean, timeLeft: Math.max(0, Math.round(this.timeLeft)) };
+    return { active: this.active, visible: this.group.visible, clean: this.clean, head: this.headIndex(), timeLeft: Math.max(0, Math.round(this.timeLeft)) };
   }
 
   dispose() {

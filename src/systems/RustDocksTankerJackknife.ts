@@ -32,6 +32,7 @@ interface Load { x: number; z: number; yaw: number; state: 'stacked' | 'rolling'
 
 function tinted(geo: THREE.BufferGeometry, color: number, x: number, y: number, z: number, rx = 0, ry = 0, rz = 0): THREE.BufferGeometry {
   const g = geo.index ? geo.toNonIndexed() : geo;
+  g.deleteAttribute('uv'); // Match the vertex-coloured chamfered parts.
   _e.set(rx, ry, rz); _q.setFromEuler(_e); _m.compose(_p.set(x, y, z), _q, _s);
   g.applyMatrix4(_m);
   const n = g.attributes.position.count;

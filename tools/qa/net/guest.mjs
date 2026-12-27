@@ -18,7 +18,7 @@ const headers = { Origin: origin, 'CF-Connecting-IP': '192.0.2.65', 'X-Forwarded
 let child;
 async function start() {
   child = spawn(process.execPath, ['server/main.ts'], { windowsHide: true, env: {
-    ...process.env, PORT: String(port), DB_PATH: join(dir, 'test.db'), BIND_HOST: '127.0.0.1', PUBLIC_ORIGIN: origin,
+    ...process.env, HB_BACKUP_DIR:'', PORT: String(port), DB_PATH: join(dir, 'test.db'), BIND_HOST: '127.0.0.1', PUBLIC_ORIGIN: origin,
   }, stdio: ['ignore', 'pipe', 'inherit'] });
   await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(Error('server startup timeout')), 6000);
@@ -68,6 +68,12 @@ try {
   assert.ok(a.cookie !== b.cookie && !b.welcome.lastPlace && b.welcome.players.some(p => p.name === 'Sable'));
   assert.equal(b.wallet().cash, initial);
   await close(b.ws); await close(a.ws);
+  // On Windows child.kill() terminates immediately. Wait for the server's close handler to flush SQLite.
+  for (let n = 0; n < 100; n++) {
+    const health = await (await fetch(url + '/healthz')).json();
+    if (health.players === 0) break;
+    await wait(20);
+  }
   await stop(); await start();
   const result = await fetch(url + '/api/session', { headers: { ...headers, Cookie: a.cookie } });
   assert.equal(result.headers.get('cache-control'), 'no-store');

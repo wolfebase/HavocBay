@@ -93,7 +93,8 @@ export class UnderglowColourLab implements System {
     for (let i = 0; i < n; i++) { arr[i * 3] = c.r; arr[i * 3 + 1] = c.g; arr[i * 3 + 2] = c.b; }
     geo.setAttribute('color', new THREE.BufferAttribute(arr, 3));
     geo.translate(x, y, z);
-    parts.push(geo);
+    geo.deleteAttribute('uv'); // Match the vertex-coloured chamfered posts.
+    parts.push(geo.index ? geo.toNonIndexed() : geo);
   }
 
   private build(): void {
@@ -110,7 +111,7 @@ export class UnderglowColourLab implements System {
     this.addPart(parts, new THREE.CylinderGeometry(1.05, 1.05, 0.16, 20).rotateZ(Math.PI / 2), iron, CX + 0.3, 3.9, CZ);
     this.addPart(parts, new THREE.BoxGeometry(9.4, 0.1, 4.6), 0x2e2a24, CX, 0.05, CZ);
     this.addPart(parts, new THREE.BoxGeometry(9.6, 0.16, 0.35), brass, CX, 0.08, CZ + 2.45);
-    const merged = mergeGeometries(parts.map((g) => g.toNonIndexed()), false);
+    const merged = mergeGeometries(parts, false);
     parts.forEach((g) => g.dispose());
     if (merged) {
       const mesh = new THREE.Mesh(merged, this.stoneMat);

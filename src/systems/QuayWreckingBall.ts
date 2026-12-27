@@ -1,10 +1,12 @@
 /**
  * Quay Wrecking Ball at (-517, 165), east strip x -529..-505, ground y 0.
- * One rust ball front, one crane arm, a ball and a stack rail on one merged
- * mesh, one parked car, and a BALL neon. The mark is the fall: a stack only
- * falls while the ball swings past the painted mark at the pivot. A fell on
- * a wide swing costs 10 s and 10 heat. Six clean falls bank PAY.job.
- * Start costs PAY.petty, 150 s. At rest only the BALL sign and one ring show.
+ * One rust ball front, one crane arm, a ball and a stack rail. The mark is
+ * the fall: a stack only falls while the ball swings past the painted mark
+ * at the pivot. A fell on a wide swing costs 10 s and 10 heat. Six clean
+ * falls bank PAY.job. Start costs PAY.petty, 150 s.
+ * Perf: standing front + arm + run props are merged into one vertex-colour
+ * mesh plus one glow mesh (3 materials in this file); the moving ball and
+ * cable are SharedInst handles. update() returns at once past 300 m.
  */
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -22,8 +24,15 @@ const ROUND = 150, NEED = 6, N_STACKS = 12, MARK_HALF = 1.8;
 const MARK_X = CX;
 const _m = new THREE.Matrix4();
 const _v = new THREE.Vector3();
+const _q = new THREE.Quaternion();
+const _e = new THREE.Euler();
+const _p = new THREE.Vector3();
+const _s = new THREE.Vector3();
 const _col = new THREE.Color();
+const _m2 = new THREE.Matrix4();
+// Material budget (3): standing vertex-colour, prop glow, animated lamp.
 const MERGED_MAT = mats.std({ vertexColors: true, roughness: 0.66, metalness: 0.35 });
+const GLOW_MAT = mats.basic({ vertexColors: true });
 
 function paint(g: THREE.BufferGeometry, hex: number): THREE.BufferGeometry {
   const n = g.attributes.position.count;
@@ -49,11 +58,15 @@ export class QuayWreckingBall implements System {
   private ballX = CX;
   private onMark = false;
   private lastRingColor = -1;
+  private shown = false;
+  private runShown = false;
+  private lampLevel = -1;
   private ring: InstHandle | null = null;
   private stacks: InstBatch | null = null;
   private stackDone: boolean[] = [];
   private stackX: number[] = [];
-  private swing = new THREE.Group();
+  private ballH: InstHandle | null = null;
+  private cableH: InstHandle | null = null;
   private lampMat: THREE.MeshStandardMaterial;
   private car: any = null;
   private blip: Blip = { x: CX, z: CZ, color: '#35e0ff', size: 10 };
@@ -65,22 +78,15 @@ export class QuayWreckingBall implements System {
     this.group.add(this.front);
     this.group.add(this.run);
     this.run.visible = false;
-    this.swing.position.set(CX, PIVOT_Y, CZ);
-    this.run.add(this.swing);
     game.gfx.scene.add(this.group);
     this.lampMat = mats.unique({ color: 0x332200, emissive: 0x35e0ff, emissiveIntensity: 1.4, roughness: 0.5 });
-    // At rest: only the BALL sign (front) and the mark ring below.
     props.add(this.front, 'neon', { x: CX, y: 3.5, z: CZ, rotY: Math.PI / 2, text: 'BALL', color: 0x35e0ff });
     this.buildFront();
-    this.buildSwing();
-    // Run dressing only (5 props, hidden until a run starts).
-    props.add(this.run, 'lamp', { x: CX - 10, z: CZ - 10.5 });
-    props.add(this.run, 'floodlight', { x: CX + 10, z: CZ - 10.5, rotY: Math.PI, color: 0xffb02e });
-    props.add(this.run, 'crates', { x: CX + 5, z: CZ + 10.5, rotY: -0.2 });
-    props.add(this.run, 'cones', { x: CX - 5, z: CZ + 10.5, rotY: 0.1 });
-    props.add(this.run, 'barrier', { x: CX, z: CZ + 10.5, rotY: 0 });
+    this.buildRunProps();
     this.ring = inst.add('ring', { x: MARK_X, y: 0.06, z: CZ, scale: 1.5, color: 0x35e0ff, owner: this.front });
     this.stacks = inst.batch('box', N_STACKS, { owner: this.run, base: new THREE.Matrix4().makeScale(1.25, 1.25, 1.25) });
+    this.ballH = inst.add('sphere', { x: CX, y: PIVOT_Y - CABLE, z: CZ, scale: 0.95, color: 0x2f363d, owner: this.run });
+    this.cableH = inst.add('box', { x: CX, y: PIVOT_Y - CABLE / 2, z: CZ, sx: 0.18, sy: CABLE, sz: 0.18, color: 0x2f363d, owner: this.run });
     this.resetStacks();
     this.hud = document.createElement('div');
     this.hud.style.cssText = 'font:700 18px Rajdhani,sans-serif;color:#ffd98a;text-shadow:0 2px 4px #000;pointer-events:none;text-align:center';
@@ -106,68 +112,83 @@ export class QuayWreckingBall implements System {
     parts.push(paint(g, hex));
   }
 
+  /** Merge parts into one mesh on `parent`; disposes the source parts. */
+  private mergeInto(parts: THREE.BufferGeometry[], mat: THREE.Material, parent: THREE.Group) {
+    if (!parts.length) return;
+    const flat = parts.map((p) => (p.index ? p.toNonIndexed() : p));
+    const geo = mergeGeometries(flat, false);
+    parts.forEach((g) => g.dispose());
+    if (!geo) return;
+    this.geos.push(geo);
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.castShadow = false; mesh.receiveShadow = true;
+    mesh.matrixAutoUpdate = false; mesh.updateMatrix();
+    parent.add(mesh);
+  }
+
+  /** Clone a PropKit part, move it to (x, z) with rotY, and queue it for merging. Cached originals stay untouched. */
+  private propPart(bucket: THREE.BufferGeometry[], kind: Parameters<typeof props.geometry>[0], color: number | undefined, x: number, z: number, rotY = 0) {
+    const src = props.geometry(kind, color);
+    const mtx = new THREE.Matrix4().makeRotationY(rotY).setPosition(x, 0, z);
+    for (const key of ['lit', 'metal'] as const) {
+      const g = src[key]; if (g) { const c = g.clone(); c.applyMatrix4(mtx); bucket.push(c); }
+    }
+    const glow = src.glow;
+    if (glow) { const c = glow.clone(); c.applyMatrix4(mtx); this.glowParts.push(c); }
+  }
+
+  private glowParts: THREE.BufferGeometry[] = [];
+
   private buildFront() {
     const RUST = 0x9e3b26, DARK = 0x44484e, TEAL = 0x1f7a8c, CREAM = 0xe8e2d4, WOOD = 0x8a6a40;
     const parts: THREE.BufferGeometry[] = [];
-    // Apron + east ball front (faces +x, toward the road at x=-492).
     this.box(parts, 24, 0.25, 5.4, CX, 0.13, CZ, DARK);
     this.box(parts, 0.9, 4.6, 5.0, CX + 11.2, 2.3, CZ, RUST);
     this.box(parts, 0.5, 0.35, 5.4, CX + 11.2, 4.8, CZ, CREAM);
     this.box(parts, 0.35, 1.1, 1.4, CX + 11.45, 1.2, CZ, DARK);
     this.box(parts, 0.2, 1.0, 1.2, CX + 11.45, 3.3, CZ - 1.3, TEAL);
     this.box(parts, 0.2, 1.0, 1.2, CX + 11.45, 3.3, CZ + 1.3, TEAL);
-    // Crane towers, top beam and the one diagonal crane arm.
     for (const sx of [-1, 1]) {
       this.box(parts, 1.1, PIVOT_Y, 1.1, CX + sx * 10, PIVOT_Y / 2, CZ, RUST);
       this.box(parts, 2.4, 0.4, 2.2, CX + sx * 10, 0.2, CZ, DARK);
     }
     this.box(parts, 21.2, 1.0, 1.0, CX, PIVOT_Y - 0.5, CZ, RUST);
-    this.box(parts, 0.7, 0.7, 0.7, CX, PIVOT_Y + 0.35, CZ, DARK); // pivot housing
-    this.box(parts, 13.5, 0.6, 0.6, CX - 3.2, PIVOT_Y - 1.7, CZ, WOOD, 0, 0.62); // crane arm
+    this.box(parts, 0.7, 0.7, 0.7, CX, PIVOT_Y + 0.35, CZ, DARK);
+    this.box(parts, 13.5, 0.6, 0.6, CX - 3.2, PIVOT_Y - 1.7, CZ, WOOD, 0, 0.62);
     this.box(parts, 0.6, 0.6, 0.6, CX - 9.2, PIVOT_Y - 3.9, CZ, WOOD);
     this.box(parts, 0.6, 0.6, 0.6, CX + 6.8, PIVOT_Y - 1.0, CZ, WOOD);
-    // Stack rail: two rails along x + sleepers under the stacks.
     for (const sz of [-1, 1]) this.box(parts, 17, 0.35, 0.35, CX, 0.18, CZ + sz * 1.1, DARK);
     for (let x = CX - 7.5; x <= CX + 7.6; x += 2.5) this.box(parts, 2.2, 0.12, 2.6, x, 0.06, CZ, WOOD);
-    // Container wall behind (north side).
     this.box(parts, 24, 4.6, 1.1, CX, 2.3, CZ - 8.6, TEAL);
     for (let i = 0; i < 13; i++) this.box(parts, 0.32, 4.2, 0.22, CX - 10.8 + i * 1.8, 2.3, CZ - 7.95, DARK);
     this.box(parts, 24.4, 0.32, 1.4, CX, 4.75, CZ - 8.6, CREAM);
-    const geo = mergeGeometries(parts.map((p) => p.toNonIndexed()), false);
-    parts.forEach((g) => g.dispose());
-    if (!geo) return;
-    this.geos.push(geo);
-    const mesh = new THREE.Mesh(geo, MERGED_MAT);
-    mesh.castShadow = false; mesh.receiveShadow = true;
-    mesh.matrixAutoUpdate = false; mesh.updateMatrix();
-    this.run.add(mesh);
+    this.mergeInto(parts, MERGED_MAT, this.front);
     const lampGeo = new THREE.SphereGeometry(0.34, 12, 8).toNonIndexed();
     this.geos.push(lampGeo);
     const lamp = new THREE.Mesh(lampGeo, this.lampMat);
     lamp.position.set(CX + 11.6, 4.2, CZ);
     lamp.castShadow = false;
-    this.run.add(lamp);
+    this.front.add(lamp);
   }
 
-  private buildSwing() {
-    // Cable + ball + hook as one mesh on the swing pivot.
+  private buildRunProps() {
     const parts: THREE.BufferGeometry[] = [];
-    const cable = new THREE.CylinderGeometry(0.09, 0.09, CABLE, 8).toNonIndexed();
-    cable.translate(0, -CABLE / 2, 0);
-    parts.push(cable);
-    const ball = new THREE.SphereGeometry(0.95, 18, 12).toNonIndexed();
-    ball.translate(0, -CABLE, 0);
-    parts.push(ball);
-    const hook = new THREE.BoxGeometry(0.5, 0.4, 0.5).toNonIndexed();
-    hook.translate(0, -0.25, 0);
-    parts.push(hook);
-    const geo = mergeGeometries(parts, false);
-    parts.forEach((g) => g.dispose());
-    if (!geo) return;
-    this.geos.push(geo);
-    const mesh = new THREE.Mesh(geo, mats.std({ color: 0x2f363d, roughness: 0.38, metalness: 0.85 }));
-    mesh.castShadow = false;
-    this.swing.add(mesh);
+    this.propPart(parts, 'lamp', undefined, CX - 10, CZ - 10.5);
+    this.propPart(parts, 'floodlight', 0xffb02e, CX + 10, CZ - 10.5, Math.PI);
+    this.propPart(parts, 'crates', undefined, CX + 5, CZ + 10.5, -0.2);
+    this.propPart(parts, 'cones', undefined, CX - 5, CZ + 10.5, 0.1);
+    this.propPart(parts, 'barrier', undefined, CX, CZ + 10.5, 0);
+    this.mergeInto(parts, MERGED_MAT, this.run);
+    const glow = this.glowParts; this.glowParts = [];
+    this.mergeInto(glow, GLOW_MAT, this.run);
+  }
+
+  private placeBall(ang: number) {
+    _q.setFromEuler(_e.set(0, 0, ang));
+    _m.compose(_p.set(CX, PIVOT_Y, CZ), _q, _s.set(0.18, CABLE, 0.18));
+    _m.multiply(_m2.makeTranslation(0, -CABLE / 2, 0));
+    this.cableH?.setMatrix(_m);
+    this.ballH?.set(CX + CABLE * Math.sin(ang), PIVOT_Y - CABLE * Math.cos(ang), CZ, 0.95);
   }
 
   private resetStacks() {
@@ -210,9 +231,10 @@ export class QuayWreckingBall implements System {
     }
     this.active = true;
     this.spawnCar();
-    this.run.visible = true;
     this.timeLeft = ROUND;
     this.falls = 0;
+    this.phase = 0;
+    this.placeBall(0);
     this.resetStacks();
     this.game.bus.emit('mission', { kind: 'start', id: 'quay-wrecking-ball', text: 'Wrecking Ball - fell a stack only on the mark' });
     this.game.hud.toast('WRECKING BALL', 'Fell a stack only while the ball passes the MARK');
@@ -224,7 +246,6 @@ export class QuayWreckingBall implements System {
   private end(won: boolean, why: string) {
     if (!this.active) return;
     this.active = false;
-    this.run.visible = false;
     this.removeCar();
     this.resetStacks();
     this.setHud('');
@@ -271,24 +292,26 @@ export class QuayWreckingBall implements System {
     this.lastHud = s; this.hud.textContent = s; this.hud.style.display = s ? '' : 'none';
   }
 
+  private setRunVisible(v: boolean) {
+    if (this.runShown === v) return;
+    this.runShown = v; this.run.visible = v;
+  }
+
   update(dt: number) {
     if (this.disposed) return;
-    const d = Math.min(dt, 0.05);
     const cam = this.game.gfx.camera.position;
-    if ((cam.x - CX) ** 2 + (cam.z - CZ) ** 2 >= NEAR * NEAR) {
-      this.group.visible = false;
-      this.setHud('');
-      return;
-    }
-    this.group.visible = true;
-    this.run.visible = this.active;
+    if ((cam.x - CX) ** 2 + (cam.z - CZ) ** 2 >= NEAR * NEAR) return;
+    if (!this.shown) { this.shown = true; this.group.visible = true; }
+    this.setRunVisible(this.active);
+    const d = Math.min(dt, 0.05);
     if (this.active) {
       this.phase += d * SWING_W;
       const ang = AMP * Math.sin(this.phase);
-      this.swing.rotation.z = ang;
+      this.placeBall(ang);
       this.ballX = CX + CABLE * Math.sin(ang);
       this.onMark = Math.abs(this.ballX - MARK_X) <= MARK_HALF;
-      this.lampMat.emissiveIntensity = this.onMark ? 2.2 + Math.sin(this.game.time * 10) * 0.7 : 1.1 + Math.sin(this.game.time * 3) * 0.45;
+      const level = this.onMark ? 2.2 + Math.sin(this.game.time * 10) * 0.7 : 1.1 + Math.sin(this.game.time * 3) * 0.45;
+      if (Math.abs(level - this.lampLevel) > 0.01) { this.lampLevel = level; this.lampMat.emissiveIntensity = level; }
       const ringColor = this.onMark ? 0xffd23f : 0x35e0ff;
       if (this.ring && ringColor !== this.lastRingColor) { this.lastRingColor = ringColor; this.ring.setColor(ringColor); }
     } else if (this.lastRingColor !== 0x35e0ff) {
@@ -332,9 +355,12 @@ export class QuayWreckingBall implements System {
   dispose() {
     this.disposed = true; this.active = false;
     this.ring?.remove(); this.ring = null;
+    this.ballH?.remove(); this.ballH = null;
+    this.cableH?.remove(); this.cableH = null;
     this.stacks?.dispose(); this.stacks = null;
     for (const g of this.geos) g.dispose();
     this.geos.length = 0;
+    this.glowParts.length = 0;
     this.lampMat.dispose();
     this.removeCar();
     this.game.gfx.scene.remove(this.group);

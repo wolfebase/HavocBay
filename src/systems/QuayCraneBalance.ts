@@ -5,8 +5,9 @@
  * at the bottom of the swing - a fixed pad would miss the point. One offer
  * at the crane foot pays PAY.petty for a 120-second lift: steady 6 loads at
  * the bottom, a top-of-swing steady costs 10 s, 6 clean steadies pay PAY.job.
- * At rest: only a BALANCE sign + one 3 m ring at (-517, 60). The crane,
- * swaying load, dressing and parked car appear only while a lift runs.
+ * At rest: only a BALANCE sign + one ring (1.5 m radius, 3 m across) at
+ * (-517, 60). The crane, swaying load, dressing and parked car appear only
+ * while a lift runs, and are hidden again when it ends.
  * 2 materials of its own, camera > 300 m
  * returns early. Show spot: -502,2,60,21,-517,2,60.
  */
@@ -54,6 +55,7 @@ function merged(parts: THREE.BufferGeometry[], mat: THREE.Material): THREE.Mesh 
 export class QuayCraneBalance implements System {
   static anchor = { x: CX, z: CZ, r: 60 };
   private group = new THREE.Group();
+  private front = new THREE.Group(); // at rest: only the BALANCE sign + ring
   private craneGroup = new THREE.Group(); // crane + apron lamp: lifts only
   private dressing = new THREE.Group();
   private swing = new THREE.Group();
@@ -76,6 +78,7 @@ export class QuayCraneBalance implements System {
   constructor(private game: Game) {
     (game as any).quayCraneBalance = this;
     this.group.name = 'quay-crane-balance';
+    this.front.name = 'quay-crane-front';
     this.craneGroup.name = 'quay-crane-body';
     this.dressing.name = 'quay-crane-dressing';
     this.swing.name = 'quay-crane-swing';
@@ -85,10 +88,10 @@ export class QuayCraneBalance implements System {
     this.setVis(this.craneGroup, false);
     this.setVis(this.dressing, false);
     this.setVis(this.swing, false);
-    this.group.add(this.craneGroup, this.dressing, this.swing);
+    this.group.add(this.front, this.craneGroup, this.dressing, this.swing);
     this.game.gfx.scene.add(this.group);
-    props.add(this.group, 'neon', { x: CX, y: 4.2, z: CZ + 2, text: 'BALANCE', color: 0xffb02e });
-    this.ring = inst.add('ring', { x: CX, y: 0.06, z: CZ, scale: 3, color: 0xffb02e, owner: this.group });
+    props.add(this.front, 'neon', { x: CX, y: 4.2, z: CZ + 2, text: 'BALANCE', color: 0xffb02e });
+    this.ring = inst.add('ring', { x: CX, y: 0.06, z: CZ, scale: 1.5, color: 0xffb02e, owner: this.front });
     if (this.game.hud) {
       this.hud = document.createElement('div');
       this.hud.style.cssText = 'font:700 18px Rajdhani,sans-serif;color:#ffd98a;text-shadow:0 2px 4px #000;pointer-events:none;text-align:center';
@@ -255,7 +258,8 @@ export class QuayCraneBalance implements System {
     const camD2 = (cam.x - CX) * (cam.x - CX) + (cam.z - CZ) * (cam.z - CZ);
     if (camD2 > NEAR * NEAR) {
       const ride = this.game.player.vehicle?.position ?? this.game.player.position;
-      if (camD2 > 60 * 60 && (ride.x - CX) * (ride.x - CX) + (ride.z - CZ) * (ride.z - CZ) > 60 * 60) this.setVis(this.group, false);
+      const rideNear = (ride.x - CX) * (ride.x - CX) + (ride.z - CZ) * (ride.z - CZ) <= 60 * 60;
+      this.setVis(this.group, rideNear); // front stays visible to a player standing here
       return;
     }
     const d = Math.min(dt, 0.05);

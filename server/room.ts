@@ -11,6 +11,7 @@ import {
 } from '../src/net/protocol.ts';
 import type { BlipRecord, Channel, LookData, NetState } from '../src/net/protocol.ts';
 import { HangoutRelay } from './hangouts.ts';
+import { checkContent, fileReport, noteDelivery, rejectChat, restoreBlocks, setBlock, unsuitableName } from './moderation.ts';
 import { ChatLog, ConnSafety, cleanName, filterText, pairAllowed, sanitizeChatText } from './safety.ts';
 import { db, isValidToken } from './db.ts';
 import type { PlayerProfile } from './db.ts';
@@ -38,7 +39,7 @@ const REQUIRE_TERMS = process.env.REQUIRE_TERMS !== '0';
 /** Kick texts the client shows as-is (WsTransport). Human sentences, never a raw close. */
 export const FULL_TEXT = 'The city is full right now - try again in a minute.';
 const TERMS_TEXT = 'Please confirm you are 18+ and accept the Terms to play online.';
-// Rooms this small skip distance culling for snapshots and near chat.
+// Small rooms skip snapshot distance culling. Chat always respects its advertised radius.
 const SMALL_ROOM = 8;
 const HELLO_MS = 5000;
 const SILENT_MS = 15000; // clients ping every 2 s; a phone that locks or backgrounds Safari goes silent: drop it fast (no ghosts)
@@ -203,7 +204,7 @@ export class Room {
     this.social.onLeave(c); // [S7] friends see the disconnect, parties lose a member
     if (c.dbId > 0) { db.markSeen(c.dbId); db.flushPlayer(c.dbId); } // debounced profile write lands on disconnect
     this.clients.delete(c.id);
-    for (const other of this.clients.values()) other.delta.forget(c.id);
+    for (const other of this.clients.values()) { other.delta.forget(c.id); other.safety.setBlock(c.id, false); }
     console.log(`[room] ${why} id=${c.id} name=${c.name} (${this.clients.size}/${this.maxPlayers})`);
     for (const other of this.clients.values()) this.sendJson(other, { t: 'leave', id: c.id });
   }
@@ -241,6 +242,13 @@ export class Room {
             Math.hypot(m.x - s.x, m.z - s.z) > 8) break;
         const inCar = !!(s.flags & 1);
         const camYaw = typeof m.camYaw === 'number' && Number.isFinite(m.camYaw) ? m.camYaw % (2 * Math.PI) : s.yaw;
+        const outfit = m.outfit as Record<string, unknown> | null;
+        const safeId = (v: unknown) => typeof v === 'string' && /^[a-zA-Z0-9_-]{1,40}$/.test(v);
+        if (outfit && safeId(outfit.outfit) && Array.isArray(outfit.owned) && outfit.owned.length <= 64 && outfit.owned.every(safeId)) {
+          const outfits: Record<string, unknown> = { owned: outfit.owned, outfit: outfit.outfit };
+          for (const slot of ['head','eyes','face']) if (safeId(outfit[slot])) outfits[slot] = outfit[slot];
+          db.savePlayer(c.dbId,{outfits});
+        }
         db.savePlayer(c.dbId, { lastPlace: { x: s.x, y: s.y, z: s.z, yaw: s.yaw, camYaw, at: Date.now(), inCar } });
         break;
       }
@@ -250,16 +258,37 @@ export class Room {
         if (!c.safety.allowEmote()) break; // silently: a 'slow down' chat line on every quick tap was spam
         this.relayNear(c, { t: 'emote', id: c.id, emote: m.id }, LIMITS.NEAR_M, false);
         break;
-      case 'block':
-        if (typeof m.id === 'number' && typeof m.on === 'boolean') c.safety.setBlock(m.id, m.on);
+      case 'report':
+      case 'block': {
+        const target = typeof m.id === 'number' ? this.clients.get(m.id) : undefined;
+        if (!target || target === c || (m.targetName !== undefined && m.targetName !== target.name)) {
+          this.sendJson(c, { t: 'sys', text: 'That player left the city.' }); break;
+        }
+        if (m.t === 'report') {
+          this.sendJson(c, { t: 'sys', text: fileReport(c, target, m.reason), notice: 'report' });
+        } else if (typeof m.on === 'boolean' && setBlock(c, target, m.on)) {
+          this.sendJson(c, { t: 'blocks', ids: [...c.safety.blocked] });
+        } else this.sendJson(c, { t: 'sys', text: 'Could not save this block. Try again later.' });
         break;
+      }
       case 'ev': {
-        const { t: _t, id: _id, ...rest } = m;
-        this.relayNear(c, { ...rest, t: 'ev', id: c.id }, LIMITS.NEAR_M, false);
+        // Cosmetic events may appear in labels and toasts. Keep names server-owned.
+        if (typeof m.kind !== 'string' || !/^[A-Za-z0-9_-]{1,32}$/.test(m.kind)) break;
+        const { t: _t, id: _id, text: _text, name: _name, district: _district, ...rest } = m;
+        if (m.kind === 'partyWaypoint') {
+          if (typeof m.x === 'number' && typeof m.z === 'number' && Math.abs(m.x) <= BOUNDS && Math.abs(m.z) <= BOUNDS)
+            this.social.routeParty(c, {t: 'ev', kind: m.kind, id: c.id, from: c.id, name: c.name, x: m.x, z: m.z});
+          break;
+        }
+        if (m.kind.startsWith('hangout')) {
+          if (c.mutedUntil > Date.now()) break;
+          rest.from = c.id;
+        }
+        this.relayNear(c, { ...rest, t: 'ev', id: c.id, name:c.name }, LIMITS.NEAR_M, false);
         break;
       }
       case 'typing':
-        this.relayNear(c, { t: 'typing', id: c.id }, LIMITS.ZONE_M, false);
+        if (c.mutedUntil <= Date.now() && c.safety.typing.take()) this.relayNear(c, { t: 'typing', id: c.id }, LIMITS.CHAT_NEAR_M, false);
         break;
       case 'ping':
         this.combat.notePing(c.id, typeof m.c === 'number' ? m.c : 0, Date.now());
@@ -275,8 +304,21 @@ export class Room {
       case 'bank': this.onBank(c, m); break;
       case 'friend': this.social.onFriend(c, m); break; // [S7]
       case 'party': this.social.onParty(c, m); break; // [S7]
-      case 'hangout': this.hangouts.onMessage(c, m); break; // [N21]
-      default: break; // bump/passive/mute/report: later items
+      case 'hangout': {
+        if (m.op === 'open' || m.op === 'props') {
+          if (c.mutedUntil > Date.now()) break;
+          const label = (v: unknown, max: number) => {
+            if (typeof v !== 'string') return '';
+            const literal = sanitizeChatText(v,max);
+            return checkContent(literal) || filterText(literal) !== literal ? '' : literal;
+          };
+          m.district = label(m.district,40);
+          if (Array.isArray(m.props)) m.props = m.props.slice(0,6).map(p=>label(p,12));
+        }
+        this.hangouts.onMessage(c, m);
+        break;
+      }
+      default: break;
     }
   }
 
@@ -303,6 +345,16 @@ export class Room {
     d.qx = s.qx; d.qy = s.qy; d.qz = s.qz;
     c.has = true;
     this.combat.recordState(c, Date.now()); // [S5] hit-validation history
+  }
+
+  static disconnectPlayer(playerId: number): void {
+    for (const { room, client } of connected.values()) {
+      if (client.dbId !== playerId) continue;
+      client.gone = true;
+      room.drop(client, 'replaced');
+      room.sendJson(client, { t: 'kick', reason: 'replaced', text: 'Your account session changed. Sign in again to play here.' });
+      room.safeClose(client, 4001, 'replaced');
+    }
   }
 
   private onHello(c: Client, m: Record<string, unknown>): void {
@@ -362,6 +414,11 @@ export class Room {
     } else {
       c.name = this.sanitizeName(rawName, c.id);
     }
+    if (unsuitableName(c.name)) {
+      c.name = this.sanitizeName('', c.id);
+      if (c.dbId) db.setPlayerName(c.dbId, c.name);
+    }
+    restoreBlocks(c, this.clients.values());
     c.look = this.sanitizeLook(m.look ?? c.profile.look);
     if (c.dbId) db.savePlayer(c.dbId, { look: c.look });
     if (token) connected.set(token, { room: this, client: c });
@@ -385,6 +442,8 @@ export class Room {
     welcome.returning = !!row;
     if (row?.profile.lastPlace) welcome.lastPlace = row.profile.lastPlace;
     this.sendJson(c, welcome);
+    this.sendJson(c, { t: 'blocks', ids: [...c.safety.blocked] });
+    for (const o of this.clients.values()) if (o !== c && o.safety.isBlocked(c.id)) this.sendJson(o, { t: 'blocks', ids: [...o.safety.blocked] });
     this.sendWallet(c); // authoritative cash/bank right away, before any claim
     for (const other of this.clients.values()) if (other.id !== c.id) this.sendJson(other, { t: 'join', id: c.id, name: c.name, look: c.look });
     this.hangouts.onJoin(c);
@@ -393,26 +452,34 @@ export class Room {
   private onChat(c: Client, m: Record<string, unknown>): void {
     if (typeof m.text !== 'string') return;
     if (SUSPICION_KICK && this.suspicion.isShadowMuted(c.id)) return; // [S6] shadow-mute (only with SUSPICION_KICK=1): dropped silently
-    if (c.mutedUntil > Date.now()) { this.sendJson(c, { t: 'sys', text: 'you are muted', level: 1 }); return; }
+    if (c.mutedUntil > Date.now()) {
+      this.sendJson(c, { t: 'sys', text: 'Chat paused. Try again in ' + Math.ceil((c.mutedUntil - Date.now()) / 60000) + ' min.', level: 1 });
+      return;
+    }
     const raw = sanitizeChatText(m.text);
-    const text = filterText(raw);
-    if (text !== raw) this.enforceSuspicion(c, this.suspicion.noteChatHit(c.id)); // [S6] filter actually censored
-    if (!text) return;
-    const ch: Channel = isChannel(m.ch) ? m.ch : 'near';
-    // Flood control (structural only; no content filter in v1 by owner decision).
-    // Global slow mode only matters in a busy city; a handful of friends can talk freely.
-    const verdict = c.safety.checkChat(ch, text, this.clients.size > 8 ? this.globalSlowSec : 0);
+    if (!raw) return;
+    if (!isChannel(m.ch)) { this.sendJson(c, { t: 'sys', text: 'Unknown audience. Choose a channel.' }); return; }
+    const ch = m.ch;
+    // Apply flood control before the matcher, including for rejected messages.
+    const verdict = c.safety.checkChat(ch, raw, this.clients.size > 8 ? this.globalSlowSec : 0);
     if (verdict !== 'ok') {
       this.sendJson(c, { t: 'sys', text: verdict === 'dup' ? 'you just said that' : verdict === 'global' ? `global chat: one line every ${this.globalSlowSec} s` : 'slow down a little', level: 1 });
       return;
     }
+    const why = checkContent(raw);
+    if (why) { this.sendJson(c, { t: 'sys', text: rejectChat(c, why), level: 1 }); return; }
+    const text = filterText(raw);
+    if (!text) { this.sendJson(c, { t: 'sys', text: 'Chat screening unavailable. Try again later.' }); return; }
+    if (text !== raw) this.enforceSuspicion(c, this.suspicion.noteChatHit(c.id));
     const out = { t: 'chat', id: c.id, name: c.name, ch, text, ts: this.now() };
     this.chatLog.log({ ts: Date.now(), id: c.id, name: c.name, ch, text });
     if (ch === 'dm') {
       const target = typeof m.to === 'number' ? this.clients.get(m.to) : undefined;
-      if (!target || target.id === c.id) { this.sendJson(c, { t: 'sys', text: 'that player is not here', level: 1 }); return; }
-      if (!pairAllowed(c.safety, c.id, target.safety, target.id)) return; // blocked either way
-      this.sendJson(c, out);
+      if (!target || target.id === c.id || (m.targetName !== undefined && target.name !== m.targetName)
+        || !pairAllowed(c.safety, c.id, target.safety, target.id)) {
+        this.sendJson(c, { t: 'sys', text: 'Direct message unavailable.' }); return;
+      }
+      this.sendJson(c, { ...out, to: target.id, toName: target.name });
       this.sendJson(target, out);
       return;
     }
@@ -421,8 +488,7 @@ export class Room {
       for (const o of this.clients.values()) if (pairAllowed(c.safety, c.id, o.safety, o.id)) this.sendJson(o, out);
       return;
     }
-    // A small room (friends testing): near/zone/venue lines reach everyone, keeping their channel label.
-    const r = this.clients.size <= SMALL_ROOM ? Infinity : ch === 'zone' ? LIMITS.ZONE_M : LIMITS.CHAT_NEAR_M;
+    const r = ch === 'zone' ? LIMITS.ZONE_M : LIMITS.CHAT_NEAR_M;
     this.relayNear(c, out, r, true); // near and venue (no server-side venue membership yet)
   }
 
@@ -698,6 +764,10 @@ export class Room {
   }
 
   private sendJson(c: Client, obj: Record<string, unknown>): void {
+    if (obj.t === 'chat' && typeof obj.id === 'number') {
+      const from = this.clients.get(obj.id);
+      if (from) noteDelivery(c, from, obj);
+    }
     this.sendWsJson(c.ws, obj);
   }
 

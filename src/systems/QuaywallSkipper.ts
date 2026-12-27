@@ -30,6 +30,8 @@ function tint(g: THREE.BufferGeometry, hex: number): THREE.BufferGeometry {
 export class QuaywallSkipper implements System {
   static anchor = { x: CX, z: CZ, r: 50 };
   private group = new THREE.Group();
+  private liveGroup = new THREE.Group();
+  private restRing!: ReturnType<typeof inst.add>;
   private dinghy: THREE.Mesh | null = null;
   private rope: THREE.Line | null = null;
   private ropeGeo: THREE.BufferGeometry | null = null;
@@ -54,16 +56,20 @@ export class QuaywallSkipper implements System {
   constructor(private game: Game) {
     (game as any).quaywallSkipper = this;
     this.group.name = 'quaywall-skipper';
+    this.liveGroup.name = 'quaywall-skipper-live';
+    this.liveGroup.visible = false;
+    this.group.add(this.liveGroup);
     this.game.gfx.scene.add(this.group);
     try {
       const s = localStorage.getItem('havocbay-quaywall-skipper-method');
       if (s === 'rope' || s === 'swim') this.savedMethod = s;
     } catch { /* first run */ }
     this.buildQuay();
-    props.add(this.group, 'neon', { x: CX + 8, y: 3.2, z: CZ - 2, rotY: -Math.PI / 2, text: 'SKIP', color: 0x2fd8ff });
-    props.add(this.group, 'lamp', { x: CX + 8, z: CZ - 7, color: 0xffb84d });
-    props.add(this.group, 'floodlight', { x: CX + 8, z: CZ + 7, rotY: -Math.PI / 2, color: 0x2fd8ff });
-    props.add(this.group, 'crates', { x: CX + 8, z: CZ - 8, rotY: 0.3, color: 0xb8862a });
+    props.add(this.group, 'neon', { x: CX, y: 3.2, z: CZ, rotY: -Math.PI / 2, text: 'SKIPPER', color: 0x2fd8ff });
+    this.restRing = inst.add('ring', { x: CX, y: 0.05, z: CZ, scale: 2.6, color: 0x2fd8ff, owner: this.group });
+    props.add(this.liveGroup, 'lamp', { x: CX + 8, z: CZ - 7, color: 0xffb84d });
+    props.add(this.liveGroup, 'floodlight', { x: CX + 8, z: CZ + 7, rotY: -Math.PI / 2, color: 0x2fd8ff });
+    props.add(this.liveGroup, 'crates', { x: CX + 8, z: CZ - 8, rotY: 0.3, color: 0xb8862a });
     this.buildDinghy();
     this.buildRope();
     this.buildBuoys();
@@ -103,7 +109,7 @@ export class QuaywallSkipper implements System {
     const mesh = new THREE.Mesh(geo, mats.std({ vertexColors: true, roughness: 0.85 }));
     mesh.castShadow = false; mesh.receiveShadow = true;
     mesh.matrixAutoUpdate = false; mesh.updateMatrix();
-    this.group.add(mesh);
+    this.liveGroup.add(mesh);
   }
 
   private buildDinghy() {
@@ -130,7 +136,7 @@ export class QuaywallSkipper implements System {
     this.dinghy.castShadow = false;
     this.dinghy.position.set(this.dx, 0, this.dz);
     this.dinghy.rotation.y = -Math.PI / 2;
-    this.group.add(this.dinghy);
+    this.liveGroup.add(this.dinghy);
   }
 
   private buildRope() {
@@ -139,11 +145,11 @@ export class QuaywallSkipper implements System {
     this.rope = new THREE.Line(this.ropeGeo, new THREE.LineBasicMaterial({ color: 0xffd23f }));
     this.rope.frustumCulled = false;
     this.rope.visible = false;
-    this.group.add(this.rope);
+    this.liveGroup.add(this.rope);
   }
 
   private buildBuoys() {
-    this.batch = inst.batch('ring', 6, { owner: this.group, base: new THREE.Matrix4().makeScale(1.8, 1.8, 1.8) });
+    this.batch = inst.batch('ring', 6, { owner: this.liveGroup, base: new THREE.Matrix4().makeScale(1.8, 1.8, 1.8) });
     this.batch.visible = false;
     this.placeBuoys();
   }
@@ -162,7 +168,7 @@ export class QuaywallSkipper implements System {
     m.object.position.set(CX + 2.5, 0, CZ - 2);
     m.object.rotation.y = -Math.PI / 2; // watching the water to the west
     m.whenReady.then(() => { if (!this.disposed) m.play('idle', 0); }).catch(() => {});
-    this.group.add(m.object);
+    this.liveGroup.add(m.object);
     this.watcher = m;
   }
 
@@ -210,6 +216,7 @@ export class QuaywallSkipper implements System {
     this.savedMethod = m;
     try { localStorage.setItem('havocbay-quaywall-skipper-method', m); } catch { /* private mode */ }
     this.live = true;
+    this.liveGroup.visible = true;
     this.left = RUN_S;
     this.got = 0;
     this.collected.fill(false);
@@ -248,6 +255,7 @@ export class QuaywallSkipper implements System {
   }
 
   private cleanupRun() {
+    this.liveGroup.visible = false;
     this.batch.visible = false;
     if (this.rope) this.rope.visible = false;
     this.dx = -638; this.dz = 132;
@@ -290,7 +298,7 @@ export class QuaywallSkipper implements System {
     const dxc = cam.x - CX, dzc = cam.z - CZ;
     this.group.visible = dxc * dxc + dzc * dzc < NEAR * NEAR;
     if (!this.group.visible) { this.setHud(''); return; }
-    if (this.watcher && dxc * dxc + dzc * dzc < 120 * 120) this.watcher.update(dt);
+    if (this.live && this.watcher && dxc * dxc + dzc * dzc < 120 * 120) this.watcher.update(dt);
     if (!this.live && this.pendingChoice) this.choiceOffer();
     else if (!this.live) this.startOffer();
     if (!this.live) {
@@ -346,6 +354,7 @@ export class QuaywallSkipper implements System {
     this.ropeGeo?.dispose();
     (this.rope?.material as THREE.Material | undefined)?.dispose();
     this.batch?.dispose();
+    this.restRing?.remove();
     this.hud?.remove();
     delete (this.game as any).quaywallSkipper;
   }

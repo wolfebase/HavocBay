@@ -1,15 +1,15 @@
 import { isChunkError, staleReload, whenStaleFails } from './net/UpdateCheckGuard'; // first: stale-chunk reload guard (deployed builds)
-import RAPIER from '@dimforge/rapier3d-compat';
+import './ui/style.css';
 import type { Game } from './core/Game';
-import { TIER } from './core/Tier';
-import { startPerfBeacon } from './render/PerfBeacon';
+import { TIER } from './core/TierMode';
 import { dismantle } from './dev/Dismantle';
 import { installPageGuards, bootFailedCard } from './ui/PageGuards';
 
 /** Dev server or the stream page (?auto): live reload, perf beacon and the local-model error sink. Never in a deployed build. */
 const LOOP = import.meta.env.DEV || new URLSearchParams(location.search).has('auto');
 
-async function boot() {
+type Stage = (step: number, text: string) => void;
+async function boot(session: Promise<unknown>, stage: Stage) {
   const loading = document.createElement('div');
   loading.id = 'loading';
   loading.textContent = 'HAVOC BAY';
@@ -20,20 +20,41 @@ async function boot() {
   const bm: Record<string, number> = (window as any).__bm = { main: Math.round(performance.now()) };
   if (LOOP) try { bm.old = JSON.parse(sessionStorage.getItem('hb_dismantle') ?? 'null'); } catch { /* */ } // what the last page cleared on its way out
   // boot marks, sent with the health report
-  await RAPIER.init();
-  bm.rapier = Math.round(performance.now());
-  const { Game } = await mod;
+  // Start both large downloads immediately. Device detection in TierMode has no graphics dependencies.
+  const physics = import('@dimforge/rapier3d-compat').then(async ({ default: physics }) => {
+    await physics.init();
+    bm.rapier = Math.round(performance.now());
+    stage(2, 'Loading the waterfront…');
+  });
+  const [{ Game }] = await Promise.all([mod, physics, session]);
   if (import.meta.env.DEV && !new URLSearchParams(location.search).has('auto')) await (await import('./core/CleanPlay')).devList(); // a build has its list inside
   bm.code = Math.round(performance.now());
+  stage(3, 'Building the city…');
+  if (!LOOP) {
+    // Give the browser a paint before synchronous world construction. A bounded pause
+    // keeps the text cursor live if an input event just landed during the code download.
+    const form = document.getElementById('hb-join');
+    let last = performance.now();
+    const stamp = () => { last = performance.now(); };
+    form?.addEventListener('input', stamp);
+    await new Promise<void>(resolve => setTimeout(resolve, 24));
+    while (form?.contains(document.activeElement) && performance.now() - last < 260 && performance.now() - bm.code < 1500) {
+      await new Promise<void>(resolve => setTimeout(resolve, 80));
+    }
+    form?.removeEventListener('input', stamp);
+  }
   const game: Game = new Game(document.getElementById('game') as HTMLCanvasElement);
   bm.built = Math.round(performance.now());
   (window as any).game = game; // test harness / console access
+  stage(4, 'Preparing your character…');
   await game.player.firstBodies(); // nobody starts as a stand-in
   bm.body = Math.round(performance.now());
   if (LOOP && window.top !== window) await firstFrameAhead(game, bm);
   game.run();
   if (LOOP) liveReload(game);
   else installPageGuards(game);
+  stage(5, 'City ready');
+  document.getElementById('hb-boot')?.remove();
   loading.remove();
   requestAnimationFrame(() => requestAnimationFrame(() => { bm.frame2 = Math.round(performance.now()); }));
 }
@@ -70,7 +91,7 @@ function liveReload(game: Game) {
   const loadedAt = Date.now();
   let redTill = 0, redFrom = 0;
   try { const n = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming, m = (window as any).__bm; m.loaded = Math.round(performance.now()); m.origin = Math.round(performance.timeOrigin); m.html = Math.round(n.responseEnd); } catch { /* marks only */ }
-  try { startPerfBeacon(game, loadedAt); } catch { /* beacon must never break the page */ }
+  void import('./render/PerfBeacon').then(({ startPerfBeacon }) => startPerfBeacon(game, loadedAt)).catch(() => { /* optional */ });
   const save = () => {
     const p = game.player.position;
     sessionStorage.setItem(KEY, JSON.stringify({ at: Date.now(), tod: game.gfx.timeOfDay, yaw: game.camYaw, cash: game.player.cash, x: p.x, z: p.z, auto: game.autopilot.forced }));
@@ -124,7 +145,8 @@ function liveReload(game: Game) {
   }, 5000);
 }
 
-boot().catch((e) => {
+export function start(session: Promise<unknown>, stage: Stage): void {
+  void boot(session, stage).catch((e) => {
   // A boot crash must never leave the stream dead: report it to the local-model loop and keep retrying.
   const msg = 'BOOT FAILED: ' + ((e as Error)?.message ?? e) + ' ' + String((e as Error)?.stack ?? '').split('\n').slice(1, 3).join(' ');
   console.error(msg);
@@ -135,7 +157,8 @@ boot().catch((e) => {
   }
   void fetch('http://127.0.0.1:5174/', { method: 'POST', mode: 'no-cors', body: JSON.stringify({ at: Date.now(), loadedAt: 0, errors: [msg.slice(0, 400)], fps: 0 }) }).catch(() => { /* sink down */ });
   setTimeout(() => requestReload('boot failed'), 20000);
-});
+  });
+}
 
 /** Reload the whole stream host page, not just this frame: reloading only the frame leaves the old game's memory behind
  *  in the same browser process (measured: 3.4 GB fresh, 9.8 GB after a few frame reloads, which ran the PC out of RAM). */

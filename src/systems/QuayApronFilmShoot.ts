@@ -85,11 +85,11 @@ export class QuayApronFilmShoot implements System {
   private geo(g: THREE.BufferGeometry): THREE.BufferGeometry { this.myGeos.push(g); return g; }
 
   private buildFront() {
-    // Rest front only: one dark-grey tent and one FILM sign. The set pieces
-    // (floodlight, stall, crates, desk, door, lamp) live in the hidden
-    // setGroup and appear only while a shoot is live.
-    props.add(this.group, 'tent', { x: -522, z: CZ, rotY: Math.PI / 2, color: 0x3a3a3e });
-    props.add(this.group, 'sign', { x: CX, z: CZ, rotY: Math.PI / 2, text: 'FILM', color: 0xffb020 });
+    // Rest front only: one SHOOT sign (sodium amber) and the 2.5 m ring
+    // added in the constructor. The set pieces (floodlight, stall, crates,
+    // desk, door, lamp) live in the hidden setGroup and appear only while a
+    // shoot is live; nothing at rest blocks the apron or a driving lane.
+    props.add(this.group, 'sign', { x: CX, z: CZ, rotY: Math.PI / 2, text: 'SHOOT', color: 0xffb020 });
   }
 
   private buildPieces() {

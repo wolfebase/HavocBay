@@ -15,20 +15,42 @@
 <main>
 <img class="banner" src="bay.svg" width="1400" height="400" alt="Havoc Bay. A multiplayer city on the water at sunset.">
 <div class="intro"><div><h1>Build a piece of the bay.</h1>
-<p>Choose a small change. Take the brief to your editor or AI assistant, test it on your machine, then open a pull request.</p></div>
+<p>Pick a task, check who’s working on it, then take the brief to your own coding assistant. Test locally and submit your changes for review.</p></div>
 <a class="action" href="https://gtac.twolfe.io/">Play now · 18+ <span>↗</span></a></div>
 <section aria-label="Starter tasks">
 <div id="list"><h2>Choose a task</h2>
+<select id="picker" hidden aria-label="Choose a task"></select>
+<div id="choices"></div>
 <a id="fallback" href="tasks.json">Read the task briefs</a></div>
-<article aria-live="polite">
-<div id="file"></div><h3 id="title">Start with a fork</h3>
+<article>
+<div aria-live="polite">
+<div class="meta"><span id="category"></span><a id="file"></a></div><h3 id="title">Start with a fork</h3>
 <p id="scope">Use your own workspace. Your credentials stay with your tools.</p>
 <h4>How to check</h4><p id="test">Run npm run verify and play through the change.</p>
+</div>
+<div class="issues">
+<a id="check" href="https://github.com/wolfebase/HavocBay/issues">Check open issues ↗</a>
+<a id="claim" hidden>Request this task ↗</a>
+</div>
+<div id="bridge" hidden>
+<label for="mode">Choose your workspace</label>
+<select id="mode">
+<option value="editor">Editor or assistant</option>
+<option value="chat">Chat with a file</option>
+<option value="terminal">Command line</option>
+<option value="local">Local model</option>
+</select>
+<p id="guide"></p>
+<pre id="command" hidden></pre>
 <div class="actions"><button id="copy" hidden>Copy brief</button>
-<a href="https://github.com/wolfebase/HavocBay/issues">Check open issues ↗</a></div>
+<a href="https://github.com/wolfebase/HavocBay/fork">Fork the game ↗</a>
+<a id="share">Task link</a></div>
+</div>
 <textarea id="manual" aria-label="Brief to copy" readonly hidden></textarea>
 </article>
 </section>
+<div class="next"><div><strong>Have your own idea?</strong><p>Describe the change and how you’ll test it. Never post account details, access keys or player data.</p></div>
+<a href="https://github.com/wolfebase/HavocBay/issues/new?template=idea.yml">Propose a change ↗</a></div>
 <footer><span>Havoc Bay · Play is 18+</span><a href="https://github.com/wolfebase/HavocBay/blob/main/CONTRIBUTING.md">Contribution guide</a>
 <a href="https://github.com/wolfebase/HavocBay/blob/main/SECURITY.md">Private reports</a></footer>
 </main>

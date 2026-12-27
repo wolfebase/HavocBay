@@ -101,6 +101,7 @@ export class IslaCoconutCatapult implements System {
     const parts: THREE.BufferGeometry[] = [];
     const add = (g: THREE.BufferGeometry, x: number, y: number, z: number, rx = 0, ry = 0, rz = 0, hex = 0x8a6a40) => {
       g.rotateX(rx); g.rotateY(ry); g.rotateZ(rz); g.translate(x, y, z);
+      g.deleteAttribute('uv'); // PropKit uses vertex colours alone.
       parts.push(tint(g.toNonIndexed(), hex));
     };
     // stone fort front across the parade ground (facing +z, the show camera)

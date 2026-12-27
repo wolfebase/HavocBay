@@ -10,7 +10,7 @@
     "dev": "vite",
     "task": "node tools/brief.mjs",
     "check": "tsc --noEmit && tsc -p server --noEmit",
-    "test": "node tools/qa/net/guest.mjs",
+    "test": "node tools/qa/net/guest.mjs && node tools/qa/net/accounts.mjs && node tools/qa/net/chat.mjs && node tools/qa/net/updates.mjs && node tools/contributor.test.mjs",
     "build": "vite build --logLevel error",
     "play": "node tools/play.mjs",
     "verify": "npm run check && npm test && npm run build"

@@ -39,7 +39,7 @@ interface Party {
   id: number;
   leader: string; // friend key of the leader
   members: string[]; // friend keys, join order (leader first)
-  invites: Map<string, number>; // target friend key -> expiry epoch ms
+  invites: Map<string, { from: string; expiresAt: number }>;
 }
 
 const isKey = (k: string): boolean => /^d\d+$/.test(k) || /^e\d+$/.test(k);
@@ -151,11 +151,11 @@ export class SocialManager {
   /** 1 Hz: expire invites, then broadcast partyState to every party member. */
   tick(now: number = Date.now()): void {
     for (const p of [...this.parties.values()]) {
-      for (const [targetKey, expiresAt] of [...p.invites]) {
+      for (const [targetKey, {from,expiresAt}] of [...p.invites]) {
         if (expiresAt <= now) {
           p.invites.delete(targetKey);
           const target = this.onlineByKey(targetKey);
-          if (target) this.host.send(target, { t: 'party', op: 'expired', id: this.transientId(p.leader), party: p.id });
+          if (target) this.host.send(target, { t: 'party', op: 'expired', id: this.transientId(from), party: p.id });
         }
       }
     }
@@ -300,24 +300,22 @@ export class SocialManager {
     if (party.members.length >= SOCIAL.PARTY_MAX) { this.sys(from, 'party is full'); return; }
     const tk = this.keyFor(target);
     if (party.invites.has(tk)) return; // already invited
-    party.invites.set(tk, Date.now() + SOCIAL.INVITE_MS);
+    party.invites.set(tk, {from:this.keyFor(from), expiresAt:Date.now() + SOCIAL.INVITE_MS});
     this.host.send(target, { t: 'party', op: 'invite', id: from.id, dbId: from.dbId, name: from.name, party: party.id });
   }
 
   private acceptInvite(c: Client, inviterId: number): void {
     const tk = this.keyFor(c);
     for (const p of this.parties.values()) {
-      const expiresAt = p.invites.get(tk);
-      if (expiresAt === undefined) continue;
-      if (expiresAt <= Date.now()) {
+      const invite = p.invites.get(tk);
+      if (!invite) continue;
+      const inviter = this.onlineByKey(invite.from);
+      if (!inviter || inviter.id !== inviterId || !p.members.includes(invite.from)) continue;
+      if (!pairAllowed(c.safety,c.id,inviter.safety,inviter.id)) continue;
+      if (invite.expiresAt <= Date.now()) {
         p.invites.delete(tk);
         this.sys(c, 'that invite expired');
         return;
-      }
-      const inviter = this.onlineByKey(p.leader);
-      if (inviter && inviter.id !== inviterId && p.invites.size > 0) {
-        // An invite from a different leader: ignore this party and keep looking.
-        continue;
       }
       if (this.partyOf(tk)) { this.sys(c, 'you are already in a party'); return; }
       if (p.members.length >= SOCIAL.PARTY_MAX) {
@@ -351,7 +349,7 @@ export class SocialManager {
     if (!party || party.leader !== this.keyFor(c)) { this.sys(c, 'only the party leader can kick'); return; }
     if (target === c || !party.members.includes(this.keyFor(target))) { this.sys(c, 'not in your party'); return; }
     party.members = party.members.filter((m) => m !== this.keyFor(target));
-    this.host.send(target, { t: 'party', op: 'kicked', id: c.id });
+    this.host.send(target, { t: 'party', op: 'kicked', id: target.id });
     this.notifyParty(party, { t: 'party', op: 'kicked', id: target.id });
     this.sendPartyState(party);
   }
@@ -384,7 +382,12 @@ export class SocialManager {
     const msg: Record<string, unknown> = { t: 'partyState', party: party.id, leader: leader ? leader.id : 0, members };
     for (const mk of party.members) {
       const o = this.onlineByKey(mk);
-      if (o) this.host.send(o, msg);
+      if (!o) continue;
+      const visible = members.filter(member => {
+        const peer = this.host.clients.get(Number(member.id));
+        return peer && pairAllowed(o.safety,o.id,peer.safety,peer.id);
+      });
+      this.host.send(o, visible.length === members.length ? msg : { ...msg, members:visible });
     }
   }
 

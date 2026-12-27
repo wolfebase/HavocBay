@@ -1,0 +1,24 @@
+name: Propose a change
+description: Suggest a focused improvement before writing code
+title: "[Idea] "
+body:
+  - type: textarea
+    id: player
+    attributes:
+      label: What would a player notice?
+      description: Include the place, controls and what happens now. Leave out names, secrets, private data and account details.
+    validations:
+      required: true
+  - type: textarea
+    id: test
+    attributes:
+      label: How would you test this?
+      description: Describe keyboard and touch behavior, performance or other evidence.
+    validations:
+      required: true
+  - type: checkboxes
+    id: ownership
+    attributes:
+      label: Do you want to build this?
+      options:
+        - label: I would like to take this task after maintainer feedback.

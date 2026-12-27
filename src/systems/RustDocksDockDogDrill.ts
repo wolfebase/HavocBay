@@ -4,8 +4,9 @@
  * only opens while the dog holds its mark, so you open on the hold, not on
  * a crate list. One offer starts a 120-second drill for PAY.petty; tap the
  * crate the dog holds for a clean open, a wrong crate costs 10 seconds.
- * Six clean opens pay PAY.job. At rest: DRILL neon, one ring, the front,
- * the parked car, the dog and its handler.
+ * Six clean opens pay PAY.job. At rest: only the DRILL neon and one ring
+ * (scale 3) on the pavement; front, crates, dog, handler and car appear
+ * only while a drill is live and are removed when it ends.
  */
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -84,16 +85,16 @@ export class RustDocksDockDogDrill implements System {
     this.group.add(this.liveGroup);
     game.gfx.scene.add(this.group);
 
+    // At rest: only the DRILL neon and one ring (scale 3). Everything else is live-only.
     props.add(this.group, 'neon', { x: -398.9, y: 4.2, z: CZ, rotY: -Math.PI / 2, text: 'DRILL', color: SODIUM });
-    props.add(this.group, 'lamp', { x: -394, z: 108.5, color: SODIUM });
     this.ring = inst.add('ring', { x: CX, y: 0.05, z: CZ, scale: 3, color: SODIUM, owner: this.group });
-    this.markRing = inst.add('ring', { x: CRATE_X, y: 0.05, z: CZ, scale: 2.2, color: TEAL, owner: this.group, visible: false });
+    this.markRing = inst.add('ring', { x: CRATE_X, y: 0.05, z: CZ, scale: 2.2, color: TEAL, owner: this.liveGroup, visible: false });
     this.buildFront();
     this.buildDog();
-    this.group.add(this.dog);
+    this.liveGroup.add(this.dog);
     this.dog.position.set(DOG_X, 0, CZ);
 
-    this.lids = inst.batch('box', 6, { owner: this.group, base: new THREE.Matrix4().makeScale(1.15, 0.35, 1.15) });
+    this.lids = inst.batch('box', 6, { owner: this.liveGroup, base: new THREE.Matrix4().makeScale(1.15, 0.35, 1.15) });
     this.lids.visible = false;
 
     const lampGeo = new THREE.SphereGeometry(0.22, 10, 8);
@@ -101,14 +102,15 @@ export class RustDocksDockDogDrill implements System {
     this.lamp = new THREE.Mesh(lampGeo, this.lampMat);
     this.lamp.position.set(-394, 1.4, CZ + 1);
     this.lamp.castShadow = false;
-    this.group.add(this.lamp);
+    this.liveGroup.add(this.lamp);
     const frontLampGeo = new THREE.BoxGeometry(0.25, 0.25, 0.5);
     this.geos.push(frontLampGeo);
     const frontLamp = new THREE.Mesh(frontLampGeo, this.lampMat);
     frontLamp.position.set(-398.2, 3.15, CZ);
     frontLamp.castShadow = false;
-    this.group.add(frontLamp);
+    this.liveGroup.add(frontLamp);
 
+    props.add(this.liveGroup, 'lamp', { x: -394, z: 108.5, color: SODIUM });
     props.add(this.liveGroup, 'floodlight', { x: -396.5, z: 108.5, rotY: Math.PI / 2, color: TEAL });
     props.add(this.liveGroup, 'barrier', { x: -394.5, z: 130, rotY: 0.2, color: SODIUM });
     props.add(this.liveGroup, 'cones', { x: -394.5, z: 110, rotY: 0.3, color: 0xff5522 });
@@ -118,10 +120,7 @@ export class RustDocksDockDogDrill implements System {
     this.handler.object.position.set(-394, 0, CZ + 1);
     this.handler.object.rotation.y = -Math.PI / 2;
     this.handler.whenReady.then(() => this.handler?.play('idle', 0)).catch(() => {});
-    this.group.add(this.handler.object);
-
-    this.car = this.game.spawnVehicle('sedan', new THREE.Vector3(-400.4, 0.9, 106), Math.PI / 2, 0x2a6fd8);
-    this.car.input.handbrake = true;
+    this.liveGroup.add(this.handler.object);
 
     try {
       this.hud = document.createElement('div');
@@ -159,7 +158,7 @@ export class RustDocksDockDogDrill implements System {
     const mesh = new THREE.Mesh(geo, mats.std({ vertexColors: true, roughness: 0.8 }));
     mesh.castShadow = false; mesh.receiveShadow = true;
     mesh.matrixAutoUpdate = false; mesh.updateMatrix();
-    this.group.add(mesh);
+    this.liveGroup.add(mesh);
   }
 
   private buildDog() {
@@ -221,22 +220,43 @@ export class RustDocksDockDogDrill implements System {
     this.opens = 0;
     this.opened = [false, false, false, false, false, false];
     this.lockout = 0;
+    this.dog.position.set(DOG_X, 0, CZ);
+    this.dog.rotation.y = 0;
     this.liveGroup.visible = true;
     this.lids.visible = true;
     this.placeLids();
+    this.spawnCar();
     this.nextMark();
     this.game.bus.emit('mission', { kind: 'start', id: 'rust-docks-dog-drill', text: 'Open only the crate the dog holds' });
     this.game.hud.toast('MARK DRILL', `The dog holds the key - ${PAY.petty} dollars in, ${DUR} seconds`);
   }
 
-  stop() {
-    if (!this.live) return;
-    this.live = false;
+  private spawnCar() {
+    if (this.car) return;
+    try {
+      this.car = this.game.spawnVehicle('sedan', new THREE.Vector3(-400.4, 0.9, 106), Math.PI / 2, 0x2a6fd8);
+      this.car.input.handbrake = true;
+    } catch { this.car = null; }
+  }
+
+  private removeCar() {
+    const v = this.car; this.car = null;
+    if (v && !v.destroyed && this.game.player.vehicle !== v) this.game.removeVehicle(v);
+  }
+
+  private cleanupLive() {
     this.liveGroup.visible = false;
     this.lids.visible = false;
     this.markRing.setVisible(false);
+    this.removeCar();
     this.mark = -1; this.holding = false;
     this.setHud('');
+  }
+
+  stop() {
+    if (!this.live) return;
+    this.live = false;
+    this.cleanupLive();
     this.game.bus.emit('mission', { kind: 'fail', id: 'rust-docks-dog-drill' });
   }
   cancel() { this.stop(); }
@@ -262,10 +282,7 @@ export class RustDocksDockDogDrill implements System {
       this.game.hud.toast('DRILL BANKED', `+${PAY.job} dollars`);
       this.game.bus.emit('mission', { kind: 'pass', id: 'rust-docks-dog-drill' });
       this.live = false;
-      this.liveGroup.visible = false;
-      this.lids.visible = false;
-      this.markRing.setVisible(false);
-      this.setHud('');
+      this.cleanupLive();
       return;
     }
     this.game.hud.toast('MARK OPEN', `${this.opens}/6 clean opens`);
@@ -288,12 +305,10 @@ export class RustDocksDockDogDrill implements System {
     }
     this.group.visible = true;
     const d = Math.min(dt, 0.05);
-    if (this.handler && (cam.x - CX) ** 2 + (cam.z - CZ) ** 2 < 14400) this.handler.update(d);
-    this.lampMat.emissiveIntensity = this.live ? 1.6 + Math.sin(this.game.time * 6) * 1.1 : 0.9 + Math.sin(this.game.time * 2) * 0.3;
+    if (this.live && this.handler && (cam.x - CX) ** 2 + (cam.z - CZ) ** 2 < 14400) this.handler.update(d);
+    if (this.live) this.lampMat.emissiveIntensity = 1.6 + Math.sin(this.game.time * 6) * 1.1;
 
     if (!this.live) {
-      this.dog.rotation.y = Math.sin(this.game.time * 0.25) * 0.3;
-      this.lamp.position.set(-394, 1.4, CZ + 1);
       this.setHud('');
       const p = this.game.player.position;
       if (!this.game.dead && !this.game.player.vehicle && (p.x - CX) ** 2 + (p.z - CZ) ** 2 < 64) {
@@ -360,8 +375,7 @@ export class RustDocksDockDogDrill implements System {
   dispose() {
     this.disposed = true;
     this.live = false;
-    if (this.car && !this.car.destroyed && this.game.player.vehicle !== this.car) this.game.removeVehicle(this.car);
-    this.car = null;
+    this.removeCar();
     this.game.gfx.scene.remove(this.group);
     for (const g of this.geos) g.dispose();
     this.lampMat.dispose();

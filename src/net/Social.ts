@@ -47,6 +47,7 @@ export class Social implements System {
     net.on?.('friendStatus', (m: any) => this.onFriendStatus(m));
     net.on?.('party', (m: any) => this.onParty(m));
     net.on?.('partyState', (m: any) => this.onPartyState(m));
+    net.on?.('welcome', () => { this.inviteFrom = null; this.party = null; });
     net.on?.('join', (m: any) => this.onJoinLeave(m, true));
     net.on?.('leave', (m: any) => this.onJoinLeave(m, false));
     net.on?.('ev', (m: any) => this.onEv(m));
@@ -146,8 +147,10 @@ export class Social implements System {
   private onParty(m: any): void {
     const id = m?.id;
     if (m.op === 'invite' && typeof id === 'number' && id !== this.net()?.localId) {
+      if ((this.game as any).chat?.isHidden?.(id, String(m.name ?? ''))) return;
       this.inviteFrom = { id, name: String(m.name ?? `Player ${id}`), until: performance.now() + INVITE_SECONDS * 1000 };
-      this.toast(`${this.inviteFrom.name} invited you to a party`, 'accept with Y within 60 s');
+      this.toast(`${this.inviteFrom.name} invited you to a party`, 'Join via Chat → People within 60 s');
+      (this.game as any).chat?.partyInvite?.(this.inviteFrom.name);
       this.refresh();
       return;
     }
@@ -162,10 +165,10 @@ export class Social implements System {
       this.party = null;
       this.save();
       this.toast('KICKED FROM PARTY', '');
-    } else if (m.op === 'expired') {
-      this.party = null;
-      this.save();
-      this.toast('PARTY EXPIRED', '');
+    } else if (m.op === 'expired' && id === this.inviteFrom?.id) {
+      this.inviteFrom = null;
+      (this.game as any).chat?.refreshRoster?.();
+      this.toast('PARTY INVITE EXPIRED', '');
     } else if (m.op === 'joined' && typeof id === 'number') {
       if (this.party && !this.party.members.some((mem) => mem.id === id)) {
         this.party.members.push({ id, name: String(m.name ?? `Player ${id}`), online: true, shard: '' });
@@ -369,7 +372,9 @@ export class Social implements System {
 
   // ---- actions -------------------------------------------------------------
 
-  private inviteParty(id: number): void { this.net()?.sendJson?.({ t: 'party', op: 'invite', id }); this.toast('PARTY INVITE SENT', this.remoteName(id)); }
+  get pendingParty() { return this.inviteFrom && this.inviteFrom.until > performance.now() ? this.inviteFrom : null; }
+
+  inviteParty(id: number): void { this.net()?.sendJson?.({ t: 'party', op: 'invite', id }); this.toast('PARTY INVITE SENT', this.remoteName(id)); }
   private joinShard(id: number): void { this.net()?.sendJson?.({ t: 'joinShard', id }); this.toast('JOINING SHARD', this.remoteName(id)); }
 
   private removeFriend(id: number): void {
@@ -397,8 +402,10 @@ export class Social implements System {
     this.render();
   }
 
-  private acceptInvite(): void {
-    if (!this.inviteFrom) return;
+  acceptInvite(): void {
+    if (!this.inviteFrom || !this.pendingParty) return;
+    const {id,name} = this.inviteFrom;
+    if (this.net()?.players?.get(id)?.name !== name || (this.game as any).chat?.isHidden?.(id,name)) return;
     this.net()?.sendJson?.({ t: 'party', op: 'accept', id: this.inviteFrom.id });
     this.toast('JOINING PARTY', this.inviteFrom.name); this.inviteFrom = null; this.refresh();
   }
@@ -411,7 +418,7 @@ export class Social implements System {
     this.render();
   }
 
-  private leaveParty(): void { this.net()?.sendJson?.({ t: 'party', op: 'leave' }); this.party = null; this.save(); this.render(); }
+  leaveParty(): void { this.net()?.sendJson?.({ t: 'party', op: 'leave' }); this.party = null; this.save(); this.render(); }
 
   private setPartyWaypoint(): void {
     const wp = (this.game as any).waypoint as { x: number; z: number } | undefined;
@@ -460,7 +467,9 @@ export class Social implements System {
       this.rebuildTimer -= dt;
       if (this.rebuildTimer <= 0) { this.rebuildTimer = 0.5; this.render(); }
     }
-    if (this.inviteFrom && performance.now() > this.inviteFrom.until) this.inviteFrom = null;
+    if (this.inviteFrom && performance.now() > this.inviteFrom.until) {
+      this.inviteFrom = null; (this.game as any).chat?.refreshRoster?.();
+    }
     // Gold blips for party members, reused pool entries (frameBlips reset per frame).
     if (!this.party) return;
     const blips = this.game.frameBlips;

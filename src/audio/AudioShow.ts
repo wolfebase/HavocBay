@@ -198,6 +198,7 @@ export class AudioShow {
     if (typeof document === 'undefined') return;
     if (!this.chip) {
       const c = document.createElement('div');
+      c.className = 'hb-sound-hint';
       // Phones: say "tap" and sit top-centre inside the safe area (bottom-centre is the touch HUD's action prompt slot).
       const touch = document.body.classList.contains('hb-touch');
       c.textContent = touch ? '🔇 tap to enable sound' : '🔇 click to enable sound';

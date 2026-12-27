@@ -1,7 +1,7 @@
 /**
  * Stale-shell guard (deployed builds only; not the dev server, not the stream page). After a redeploy an old page can
  * ask for a hashed chunk that no longer exists (the server keeps the previous 2 releases' chunks, but not forever).
- * Instead of a white screen / boot-failed card: save the position (UpdateCheck.saveResume) and reload ONCE.
+ * At boot, retry once before the failure card. During play, offer an explicit reload through UpdateCheck.
  * Loop guard: sessionStorage `hb.reload.stale` = timestamp; a second chunk failure within 2 min does not reload again
  * (the error then surfaces normally: main.ts shows the boot-failed card with its RELOAD button).
  * Triggers: window 'error' (capture) from a <script> / <link> under /assets/, unhandledrejection with a dynamic-import
@@ -22,9 +22,17 @@ export function staleReloading(): boolean { return reloading; }
 /** main.ts: run `cb` (the boot-failed card) if the pending stale reload is called off (server / network down). */
 export function whenStaleFails(cb: () => void): void { if (reloading) onFail = cb; else cb(); }
 
+function playing(): boolean {
+  const game = (window as any).game;
+  if (!game?.started) return false;
+  game.updateCheck?.stale?.();
+  return true;
+}
+
 /** Reload once for a stale chunk, after checking the page's origin answers (a phone that just lost signal must not
  *  reload into Safari's offline page). Returns true when a reload was started. */
 export function staleReload(why: string): boolean {
+  if (playing()) return false;
   if (reloading) return true;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
   try {
@@ -38,7 +46,7 @@ export function staleReload(why: string): boolean {
   const t = setTimeout(() => ctl?.abort(), 6000);
   fetch(location.origin + '/', { cache: 'no-store', signal: ctl?.signal }).then((r) => {
     if (!r.ok) throw new Error('status ' + r.status);
-    try { (window as any).game?.updateCheck?.saveResume?.(); } catch { /* boot not finished */ }
+    if (playing()) throw Error('defer during play');
     location.reload();
   }).catch(() => {
     reloading = false;

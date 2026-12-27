@@ -401,7 +401,10 @@ export class CharacterModel {
       else if (n.startsWith('z_')) layer = LAYER_ID['bare_' + n.slice(2)] ?? layer;
       parts.push({ mesh: m, slot, layer, lod });
     });
-    let cached = CharacterModel.mergedCache.get(this.def.id) ?? await CharacterModel.making.get(this.def.id); // somebody else of this kind is on it
+    // Publish the first build synchronously. Awaiting an absent promise yields to every other
+    // newcomer first, causing each one to rebuild the same high-detail mesh.
+    let cached = CharacterModel.mergedCache.get(this.def.id);
+    while (!cached && CharacterModel.making.has(this.def.id)) cached = await CharacterModel.making.get(this.def.id);
     if (!cached) {
       let made!: (m: Merged | undefined) => void; CharacterModel.making.set(this.def.id, new Promise((ok) => { made = ok; }));
       try {
@@ -421,7 +424,12 @@ export class CharacterModel {
         const c = new THREE.BufferGeometry();
         const f32 = (name: string, size: number) => {
           const src = g.getAttribute(name), arr = new Float32Array(n * size);
-          if (src) for (let i = 0; i < n; i++) for (let k = 0; k < size; k++) arr[i * size + k] = [src.getX(i), src.getY(i), src.getZ(i), src.getW(i)][k];
+          if (src && src instanceof THREE.BufferAttribute && !src.normalized && src.itemSize === size && src.array instanceof Float32Array) arr.set(src.array);
+          else if (src) for (let i = 0, k = 0; i < n; i++) {
+            arr[k++] = src.getX(i); arr[k++] = src.getY(i);
+            if (size > 2) arr[k++] = src.getZ(i);
+            if (size > 3) arr[k++] = src.getW(i);
+          }
           return new THREE.BufferAttribute(arr, size);
         };
         c.setAttribute('position', f32('position', 3));

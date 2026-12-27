@@ -1,6 +1,6 @@
 /**
  * S450 [N13] — Join Screen: name, 18+, terms, go. Only in net 'ws' mode (the deployed game); loop/off do nothing.
- * WsTransport waits while `pending` is true. Owner decisions: self-declared 18+ tick (no verification), no sign-in,
+ * WsTransport waits while `pending` is true. Owner decisions: self-declared 18+ tick (no verification), optional account,
  * the name + the tick are remembered on the device, so a returning player gets a one-tap "JOIN AS <name>" card.
  * Phone-first (iOS Safari, landscape ~932x430): 44 px+ targets, 16 px inputs (no zoom), the card follows
  * visualViewport so the name field and JOIN stay above the on-screen keyboard; no hover, no pointer lock.
@@ -11,8 +11,24 @@
  */
 import type { Game, System } from '../core/Game';
 import { LIMITS } from '../net/protocol';
-import { apiBase } from '../net/WsTransport';
-import { readLastPlace } from '../net/LastPlace';
+import { mountAccount } from '../net/AccountUI';
+// The form must not transitively import Three, Rapier or the generated world registry.
+function apiBase(): string {
+  if (!import.meta.env.DEV) return '';
+  const v = new URLSearchParams(location.search).get('online');
+  return v && /^wss?:\/\//.test(v) ? v.replace(/^ws/, 'http').replace(/\/ws\/?$/, '') : '';
+}
+
+// Preview only. SharedSpawn checks actual terrain, water, interiors and clearance on entry.
+function preview(raw: unknown): { x: number; z: number } | null {
+  const p = raw as { x: number; z: number };
+  if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.z) || Math.max(Math.abs(p.x), Math.abs(p.z)) > 2400) return null;
+  return { x: p.x, z: p.z };
+}
+
+interface SessionPreview { name?: string; lastPlace?: unknown; account?: string }
+let launch: JoinScreen | null = null;
+
 
 export type SpawnChoice = { mode: 'corner' } | { mode: 'last' } | { mode: 'near'; name: string; x: number; z: number };
 interface WhoEntry { name: string; x: number; z: number; }
@@ -78,7 +94,12 @@ export class JoinScreen implements System {
   who: WhoEntry[] = [];
   /** where this returning player left, when they can start there again */
   private last: { x: number; z: number } | null = null;
-  private readonly game: Game;
+  private game?: Game;
+  private checking = false;
+  private signedIn = false;
+  private confirmedName = '';
+  private touched = false;
+  private spawnPicked = false;
   private readonly active: boolean = false;
   private el: HTMLDivElement | null = null;
   private card: HTMLDivElement | null = null;
@@ -90,27 +111,57 @@ export class JoinScreen implements System {
   private readonly onKeyBound = (e: KeyboardEvent): void => this.onKey(e);
   private readonly onVvBound = (): void => this.fitViewport();
 
-  constructor(game: Game) {
-    (game as any).joinScreen = this;
-    this.game = game;
-    const net = (game as any).net;
-    if (!net || net.mode !== 'ws') return;
+  /** Attach the exact same form to Game. Never replace a field while the user is typing. */
+  constructor(game?: Game, session?: Promise<unknown>) {
+    if (game) {
+      if (launch) {
+        const early = launch;
+        launch = null;
+        early.game = game;
+        (game as any).joinScreen = early;
+        if (!early.pending) queueMicrotask(() => game.start());
+        else early.renderWho();
+        return early;
+      }
+      (game as any).joinScreen = this;
+      this.game = game;
+      if ((game as any).net?.mode !== 'ws') return;
+    } else launch = this;
     this.active = true;
     this.pending = true;
-    this.adult = readLs('hb.net.adult') === '1';
+    this.checking = !!session;
     const style = document.createElement('style');
     style.id = 'hb-join-style';
     style.textContent = CSS;
     document.head.appendChild(style);
-    const name = cleanName(readLs('hb.net.name'));
-    if (this.adult && name.length >= LIMITS.NAME_MIN) this.showReturning(name);
-    else this.showForm(name);
+    if (session) {
+      this.showForm('');
+      void session.then(value => this.hydrate(value as SessionPreview), () => this.hydrate());
+    } else this.hydrate();
     window.addEventListener('keydown', this.onKeyBound, true);
     window.visualViewport?.addEventListener('resize', this.onVvBound);
     window.visualViewport?.addEventListener('scroll', this.onVvBound);
     try { document.exitPointerLock?.(); } catch { /* none */ }
+  }
+
+  private hydrate(profile?: SessionPreview): void {
+    this.checking = false;
+    if (!this.pending) return;
+    this.signedIn = !!profile?.account;
+    this.adult = readLs('hb.net.adult') === '1';
+    const name = cleanName(profile?.name || readLs('hb.net.name'));
+    if (profile) this.last = preview(profile.lastPlace);
+    if (!this.signedIn && !this.last) {
+      try { this.last = preview(JSON.parse(readLs('hb.net.last'))); } catch { /* no saved stop */ }
+    }
+    if (this.last && !this.spawnPicked) this.spawnChoice = { mode: 'last' };
+    if (this.touched && this.nameInput) {
+      if (!this.nameInput.value && document.activeElement !== this.nameInput) this.nameInput.value = name;
+      this.validate(); this.renderWho();
+    } else if (this.adult && name.length >= LIMITS.NAME_MIN) this.showReturning(name);
+    else this.showForm(name);
     void this.loadWho();
-    void this.restoreGuest();
+    if (!profile) void this.restoreGuest();
   }
 
   private async restoreGuest(): Promise<void> {
@@ -124,8 +175,8 @@ export class JoinScreen implements System {
         this.nameInput.value = cleanName(guest.name);
         this.validate();
       }
-      if (this.last || this.spawnChoice.mode !== 'corner' || !guest.lastPlace) return;
-      this.last = readLastPlace(this.game, guest.lastPlace);
+      if (this.spawnPicked || this.last || this.spawnChoice.mode !== 'corner' || !guest.lastPlace) return;
+      this.last = preview(guest.lastPlace);
       if (this.last) { this.spawnChoice = { mode: 'last' }; this.renderWho(); }
     } catch { /* Local preferences and the normal join flow still work offline. */ }
   }
@@ -134,6 +185,7 @@ export class JoinScreen implements System {
 
   private shell(): HTMLDivElement {
     if (!this.el) {
+      document.getElementById('hb-boot')?.classList.add('hb-wait');
       const el = document.createElement('div');
       el.id = 'hb-join';
       el.setAttribute('role', 'dialog');
@@ -154,7 +206,12 @@ export class JoinScreen implements System {
     const b = document.createElement('b');
     b.textContent = 'ONLINE';
     h.appendChild(b);
-    card.appendChild(h);
+    const header = document.createElement('div');
+    header.className = 'hb-join-header';
+    const account = document.createElement('div');
+    account.className = 'hb-account-slot';
+    header.append(h, account); card.appendChild(header);
+    mountAccount(account);
     return card;
   }
 
@@ -171,10 +228,9 @@ export class JoinScreen implements System {
     const [card, colB] = this.cols(this.shell());
     const sub = document.createElement('div');
     sub.className = 'hb-join-sub';
-    sub.textContent = 'Welcome back. Your guest profile stays in this browser.';
+    sub.textContent = this.signedIn ? 'Welcome back. Your account travels with you.' : 'Welcome back. Your guest profile stays in this browser.';
     card.appendChild(sub);
-    this.last = readLastPlace(this.game);
-    if (this.last) this.spawnChoice = { mode: 'last' };
+    this.confirmedName = name;
     this.whoEl = this.makeWho();
     card.appendChild(this.whoEl);
     const btn = document.createElement('button');
@@ -186,6 +242,7 @@ export class JoinScreen implements System {
     this.joinBtn = btn;
     this.nameInput = null;
     this.tick = null;
+    this.status(colB);
     const links = document.createElement('div');
     links.className = 'hb-join-links';
     links.append(this.link('change name', () => this.showForm(name)), this.link('play single-player', () => this.offline()));
@@ -213,10 +270,10 @@ export class JoinScreen implements System {
     input.setAttribute('autocapitalize', 'off');
     input.setAttribute('autocorrect', 'off');
     input.setAttribute('enterkeyhint', 'go');
-    input.placeholder = '3-16 letters or numbers';
+    input.placeholder = '2–16 letters or numbers';
     input.value = name;
-    input.addEventListener('input', () => this.validate());
-    input.addEventListener('focus', () => setTimeout(() => this.keepVisible(), 300));
+    input.addEventListener('input', () => { this.touched = true; this.validate(); });
+    input.addEventListener('focus', () => { this.touched = true; setTimeout(() => this.keepVisible(), 300); });
     card.append(lab, input);
     const hint = document.createElement('div');
     hint.className = 'hb-join-hint';
@@ -227,14 +284,14 @@ export class JoinScreen implements System {
     const tick = document.createElement('input');
     tick.type = 'checkbox';
     tick.checked = this.adult;
-    tick.addEventListener('change', () => this.validate());
+    tick.addEventListener('change', () => { this.touched = true; this.validate(); });
     const txt = document.createElement('span');
     txt.append('I am 18 or older and I agree to the ', this.anchor('Terms of Use', '/legal/terms.html'), ' and ', this.anchor('Community Rules', '/legal/rules.html'));
     check.append(tick, txt);
     card.appendChild(check);
     const legal = document.createElement('div');
     legal.className = 'hb-join-legal';
-    legal.append('This browser remembers your guest profile and last safe stop. ', this.anchor('Privacy', '/legal/privacy.html'));
+    legal.append(this.signedIn ? 'Your account remembers your last safe stop. ' : 'Guests save here. Sign in to continue on another device. ', this.anchor('Privacy', '/legal/privacy.html'));
     card.appendChild(legal);
     this.whoEl = this.makeWho();
     colB.appendChild(this.whoEl);
@@ -244,6 +301,7 @@ export class JoinScreen implements System {
     btn.textContent = 'JOIN';
     btn.addEventListener('click', () => this.submitForm());
     colB.appendChild(btn);
+    this.status(colB);
     const links = document.createElement('div');
     links.className = 'hb-join-links';
     links.append(this.link('play single-player instead', () => this.offline()));
@@ -253,6 +311,13 @@ export class JoinScreen implements System {
     this.joinBtn = btn;
     this.validate();
     this.renderWho();
+  }
+
+  private status(col: HTMLElement): void {
+    const s = document.createElement('div');
+    s.className = 'hb-step';
+    s.textContent = document.querySelector('#hb-boot .hb-step')?.textContent || 'City ready';
+    col.appendChild(s);
   }
 
   private anchor(text: string, href: string): HTMLAnchorElement {
@@ -326,7 +391,7 @@ export class JoinScreen implements System {
       r.type = 'radio';
       r.name = 'hb-join-spawn';
       r.checked = checked;
-      r.addEventListener('change', () => { if (r.checked) this.spawnChoice = choice; });
+      r.addEventListener('change', () => { if (r.checked) { this.spawnPicked = true; this.spawnChoice = choice; } });
       const s = document.createElement('span');
       s.textContent = label;
       l.append(r, s);
@@ -349,8 +414,8 @@ export class JoinScreen implements System {
     let msg = '';
     if (raw && !NAME_RE.test(raw)) msg = 'Letters, numbers, spaces and _ only';
     else if (raw && name.length < LIMITS.NAME_MIN) msg = `At least ${LIMITS.NAME_MIN} characters`;
-    const ok = name.length >= LIMITS.NAME_MIN && !!this.tick?.checked;
-    if (this.hint) this.hint.textContent = msg || (!this.tick?.checked && name.length >= LIMITS.NAME_MIN ? 'Tick the box to join' : '');
+    const ok = !this.checking && !msg && name.length >= LIMITS.NAME_MIN && !!this.tick?.checked;
+    if (this.hint) this.hint.textContent = msg || (this.checking ? 'Checking your profile…' : '') || (!this.tick?.checked && name.length >= LIMITS.NAME_MIN ? 'Tick the box to join' : '');
     this.nameInput?.classList.toggle('bad', !!msg);
     if (this.joinBtn) this.joinBtn.disabled = !ok;
     return ok;
@@ -362,7 +427,7 @@ export class JoinScreen implements System {
   }
 
   private finish(name: string): void {
-    if (!this.pending) return;
+    if (!this.pending || this.checking) return;
     writeLs('hb.net.name', name);
     writeLs('hb.net.adult', '1');
     this.adult = true;
@@ -372,6 +437,7 @@ export class JoinScreen implements System {
     window.visualViewport?.removeEventListener('resize', this.onVvBound);
     window.visualViewport?.removeEventListener('scroll', this.onVvBound);
     this.el?.remove();
+    document.getElementById('hb-boot')?.classList.remove('hb-wait');
     this.el = null;
     try { (this.game as any).start?.(); } catch { /* title stays until the first tap */ }
   }
@@ -383,6 +449,7 @@ export class JoinScreen implements System {
     this.adult = false;
     this.pending = true;
     this.showForm(cleanName(readLs('hb.net.name')));
+    void this.loadWho();
     window.addEventListener('keydown', this.onKeyBound, true);
     window.visualViewport?.addEventListener('resize', this.onVvBound);
     window.visualViewport?.addEventListener('scroll', this.onVvBound);
@@ -399,11 +466,14 @@ export class JoinScreen implements System {
   private onKey(e: KeyboardEvent): void {
     if (!this.pending) return;
     // While the card is up the game never sees keys (no start, no movement, no chat); the fields still type.
-    e.stopPropagation();
+    const target = e.target as HTMLElement | null;
+    if (target?.closest?.('.hb-account-slot') || (target && target !== document.body && !this.el?.contains(target))) return;
+    e.stopImmediatePropagation();
+    if (target?.closest?.('button,a')) return;
     if (e.key === 'Enter' || e.keyCode === 13) {
       e.preventDefault();
       if (this.nameInput) this.submitForm();
-      else this.finish(cleanName(readLs('hb.net.name')));
+      else if (this.confirmedName) this.finish(this.confirmedName);
     }
   }
 

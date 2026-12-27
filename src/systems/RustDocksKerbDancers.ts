@@ -1,118 +1,134 @@
 /**
- * S3891 - Rust Docks kerb dancers: the crowd only parts while the beat drops.
- * On the pavement east of street x = -492 (centre -480, 140, ground y 0) four
- * dancers work a kerb floor and six crowd peds ring it. The crowd closes in
- * shut between beats and only parts - stepping back to open the floor - while
- * the beat drops, so a player steps through on the drop, never on a floor list.
- * Sets run 60-90 s, auto-start every 6 real minutes between 15:00 and 23:00.
- * One join offer, then a hold-1s step offer: landing the hold on a drop pays
- * PAY.petty, six steps pay PAY.job on top; a flat step costs 10 s off the floor.
- * At rest only the BEAT neon and one ring (scale 3) show; the stall, lamp and
- * floor rings live in liveGroup and are hidden on cleanup. All props sit on
- * the pavement (x >= -480), the road lanes stay free. Beat state is checked
- * 10 Hz, only while a set is live; update() skips work beyond 300 m.
+ * S4391 - Rust Docks kerb dancers, the toll rebuild: a pose only holds while
+ * the tide bell tolls. Front at -480, 140 on the pavement east of street
+ * x = -492, ground y 0. One rust kerb front (merged mesh: kerb wall, toll
+ * rail, braces) with a TIDE neon and four dancer peds behind it. The bell
+ * swings and the front lamp pulses on one unique emissive material, only
+ * while the bell tolls. One offer starts a 150 s set for PAY.petty; a tap
+ * hold completed on the toll is a clean hold (PAY.petty, six clean holds
+ * pay PAY.job on top), a hold completed in the pause cuts 10 s off the set.
+ * At rest only the TIDE sign and one ring (scale 3) show. Two own materials,
+ * 10 Hz toll check while live, update() skips work beyond 300 m.
  */
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Game, System } from '../core/Game';
 import { mats } from '../render/Mats';
-import { inst, type InstBatch, type InstHandle } from '../render/SharedInst';
+import { inst, type InstHandle } from '../render/SharedInst';
 import { props } from '../render/PropKit';
 import { crowd, type Crowd } from '../render/PeopleKit';
 import { PAY } from './Bank';
+import { charge } from '../core/Wallet';
 
 const CX = -480, CZ = 140;
-const BEAT = 2;            // seconds per beat
-const DROP = 1.2;          // seconds of each beat the crowd parts
-const PERIOD = 360;        // auto-start every 6 real minutes
 const NEAR = 300;
-const ACCENT = 0xff3b8d;
-const CLOSED_R = 2.3, OPEN_R = 3.7;
-const DANCER_OFF: [number, number][] = [[-1.1, -1.1], [1.1, -1.1], [-1.1, 1.1], [1.1, 1.1]];
-const _m = new THREE.Matrix4();
+const SET_LEN = 150;
+const HOLD_SECS = 0.9;
+const TOLL = 1.7;          // seconds of each cycle the bell tolls
+const CYCLE = 3.0;         // toll + pause
+const RUST = 0x7a3a26, TEAL = 0x1fa8a0, SODIUM = 0xffb545, STEEL = 0x39424e;
 const _p = new THREE.Vector3();
-const _q = new THREE.Quaternion();
-const _s = new THREE.Vector3();
 const _c = new THREE.Color();
+const DANCER_OFF: [number, number][] = [[-1.1, -1.1], [1.1, -1.1], [-1.1, 1.1], [1.1, 1.1]];
 
 export class RustDocksKerbDancers implements System {
   static anchor = { x: CX, z: CZ, r: 40 };
   private group = new THREE.Group();
   private liveGroup = new THREE.Group();
   private folk: Crowd;
-  private floorRings: InstBatch;
   private restRing: InstHandle;
-  private lampMat = mats.unique({ color: 0x332211, emissive: ACCENT, emissiveIntensity: 0.6, roughness: 0.4 });
-  private lampGeos: THREE.BufferGeometry[] = [];
+  private mergedMat = mats.std({ vertexColors: true, roughness: 0.62, metalness: 0.35 });
+  private lampMat = mats.unique({ color: 0x332211, emissive: SODIUM, emissiveIntensity: 0.55, roughness: 0.4 });
+  private bellPivot = new THREE.Group();
+  private geos: THREE.BufferGeometry[] = [];
   private hud: HTMLDivElement | null = null;
   private lastHud = '';
-  private blip = { x: CX, z: CZ, color: '#ff3b8d', size: 9 };
+  private blip = { x: CX, z: CZ, color: '#1fa8a0', size: 9 };
   private disposed = false;
   private live = false;
-  private joined = false;
-  private setStart = 0;
-  private setDur = 75;
-  private nextSetAt = 0;
-  private steps = 0;
+  private setEnd = 0;
+  private holds = 0;
   private readyAt = 0;
-  private beatAcc = 0;   // 10 Hz beat check, live only
-  private hzAcc = 0;     // 1 Hz schedule / HUD check
-  private dropping = false;
-  private lastBeat = -1;
+  private tickAcc = 0;
+  private lastCycle = -1;
+  private tolling = false;
 
   constructor(private game: Game) {
     (game as any).rustDocksKerbDancers = this;
-    this.nextSetAt = game.time + 6; // first set soon, so the spot is never empty on arrival
     this.group.name = 'rust-docks-kerb-dancers';
     this.group.add(this.liveGroup);
     this.liveGroup.name = 'rust-docks-kerb-dancers-live';
     this.liveGroup.visible = false;
 
-    // Rest state: only the BEAT sign and one ring.
-    props.add(this.group, 'neon', { x: CX + 1.5, y: 4.2, z: CZ - 2, rotY: -Math.PI / 2, text: 'BEAT', color: ACCENT });
-    this.restRing = inst.add('ring', { x: CX, y: 0.05, z: CZ, scale: 3, color: ACCENT, owner: this.group });
+    // Rest: only the TIDE sign and one ring.
+    props.add(this.group, 'neon', { x: CX + 1.2, y: 4.2, z: CZ - 2.2, rotY: -Math.PI / 2, text: 'TIDE', color: TEAL });
+    this.restRing = inst.add('ring', { x: CX, y: 0.05, z: CZ, scale: 3, color: TEAL, owner: this.group });
 
-    // Live dressing: stall and lamp on the pavement, behind the floor.
-    props.add(this.liveGroup, 'stall', { x: CX + 1.5, z: CZ - 4.5, rotY: -Math.PI / 2, text: 'BEAT', color: ACCENT });
-    props.add(this.liveGroup, 'lamp', { x: CX + 2.5, z: CZ + 4.5 });
-    this.buildBeatLamp();
+    // Live: one rust kerb front with a toll rail, then PropKit dressing.
+    this.buildFront();
+    props.add(this.liveGroup, 'stall', { x: CX + 3.2, z: CZ - 5.4, rotY: -Math.PI / 2, text: 'TIDE', color: TEAL });
+    props.add(this.liveGroup, 'lamp', { x: CX + 3.2, z: CZ + 5.2 });
+    props.add(this.liveGroup, 'floodlight', { x: CX + 1.2, z: CZ + 5.6, rotY: -Math.PI / 2 });
+    props.add(this.liveGroup, 'crates', { x: CX + 3.4, z: CZ + 3.4, rotY: 0.4 });
+    props.add(this.liveGroup, 'cones', { x: CX + 1.4, z: CZ + 5.4, rotY: Math.PI / 2 });
 
-    this.floorRings = inst.batch('ring', 2, { owner: this.liveGroup, color: ACCENT });
-    this.placeFloorRing(0, CX, CZ, 3);
-    this.placeFloorRing(1, CX - 1.6, CZ + 1.6, 1.3);
-
-    // 4 dancers inside, 6 crowd peds on the ring.
-    this.folk = crowd('casual', 10, { owner: this.liveGroup, act: 'dance' });
-    for (let i = 0; i < 10; i++) { this.folk.setAt(i, CX, 0, CZ, 0); this.folk.setVisible(i, false); }
-    for (let i = 0; i < 4; i++) this.folk.act(i, 'dance');
-    for (let i = 4; i < 10; i++) this.folk.act(i, 'stand');
+    this.folk = crowd('casual', 4, { owner: this.liveGroup, act: 'dance' });
+    for (let i = 0; i < 4; i++) { this.folk.setAt(i, CX, 0, CZ, -Math.PI / 2); this.folk.setVisible(i, false); }
 
     game.gfx.scene.add(this.group);
     try {
       this.hud = document.createElement('div');
-      this.hud.style.cssText = 'font:700 18px Rajdhani,sans-serif;color:#ffb8d9;text-shadow:0 2px 4px #000;pointer-events:none;text-align:center';
+      this.hud.style.cssText = 'font:700 18px Rajdhani,sans-serif;color:#9ff5ec;text-shadow:0 2px 4px #000;pointer-events:none;text-align:center';
       game.hud.region('bc').appendChild(this.hud);
     } catch { /* HUD-less: dancing still works */ }
   }
 
-  private buildBeatLamp() {
-    const pole = new THREE.CylinderGeometry(0.07, 0.1, 3.2, 8);
-    pole.translate(CX + 2.5, 1.6, CZ + 4.5);
-    this.lampGeos.push(pole);
-    const poleMesh = new THREE.Mesh(pole, mats.std({ color: 0x2e333d, roughness: 0.6, metalness: 0.5 }));
-    poleMesh.castShadow = false; poleMesh.matrixAutoUpdate = false; poleMesh.updateMatrix();
-    this.liveGroup.add(poleMesh);
-    const head = new THREE.SphereGeometry(0.28, 12, 10);
-    head.translate(CX + 2.5, 3.35, CZ + 4.5);
-    this.lampGeos.push(head);
-    const headMesh = new THREE.Mesh(head, this.lampMat);
-    headMesh.castShadow = false; headMesh.matrixAutoUpdate = false; headMesh.updateMatrix();
-    this.liveGroup.add(headMesh);
-  }
-
-  private placeFloorRing(i: number, x: number, z: number, scale: number) {
-    _m.compose(_p.set(x, 0.05, z), _q.identity(), _s.set(scale, scale, scale));
-    this.floorRings.setMatrixAt(i, _m);
-    this.floorRings.setColorAt(i, _c.set(ACCENT));
+  /** One merged mesh for the kerb front: platform, wall, rail, posts, braces, trim. */
+  private buildFront() {
+    const parts: THREE.BufferGeometry[] = [];
+    const part = (geo: THREE.BufferGeometry, x: number, y: number, z: number, rx = 0, ry = 0, rz = 0, hex = RUST) => {
+      geo.rotateX(rx); geo.rotateY(ry); geo.rotateZ(rz); geo.translate(x, y, z);
+      const n = geo.attributes.position.count, arr = new Float32Array(n * 3);
+      _c.setHex(hex);
+      for (let i = 0; i < n; i++) { arr[i * 3] = _c.r; arr[i * 3 + 1] = _c.g; arr[i * 3 + 2] = _c.b; }
+      geo.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+      parts.push(geo.toNonIndexed());
+    };
+    part(new THREE.BoxGeometry(2.4, 0.35, 11), CX, 0.18, CZ, 0, 0, 0, STEEL);           // kerb platform
+    part(new THREE.BoxGeometry(0.28, 1.15, 10), CX - 1.0, 0.93, CZ, 0, 0, 0, RUST);      // front wall
+    part(new THREE.BoxGeometry(0.34, 0.14, 10), CX - 1.0, 1.55, CZ, 0, 0, 0, TEAL);     // teal cap
+    part(new THREE.BoxGeometry(0.18, 0.1, 10), CX - 1.0, 0.45, CZ, 0, 0, 0, SODIUM);    // sodium foot strip
+    for (const dz of [-4.6, 4.6]) part(new THREE.BoxGeometry(0.2, 3.1, 0.2), CX - 0.6, 1.9, CZ + dz, 0, 0, 0, STEEL);
+    part(new THREE.BoxGeometry(0.16, 0.16, 9.6), CX - 0.6, 3.42, CZ, 0, 0, 0, STEEL);   // toll rail
+    part(new THREE.BoxGeometry(0.2, 0.12, 9.6), CX - 0.6, 3.28, CZ, 0, 0, 0, TEAL);    // rail trim
+    for (const dz of [-3.2, -1.1, 1.1, 3.2]) part(new THREE.BoxGeometry(0.1, 2.6, 0.1), CX - 0.6, 2.1, CZ + dz, 0.5, 0, 0, RUST);
+    const geo = mergeGeometries(parts, false);
+    parts.forEach((g) => g.dispose());
+    if (geo) {
+      this.geos.push(geo);
+      const mesh = new THREE.Mesh(geo, this.mergedMat);
+      mesh.castShadow = false; mesh.receiveShadow = true;
+      mesh.matrixAutoUpdate = false; mesh.updateMatrix();
+      this.liveGroup.add(mesh);
+    }
+    // Bell: hangs from the rail on its own pivot so it can swing on the toll.
+    this.bellPivot.position.set(CX - 0.6, 3.42, CZ);
+    const bellGeo = new THREE.CylinderGeometry(0.2, 0.38, 0.55, 12);
+    const bn = bellGeo.attributes.position.count, barr = new Float32Array(bn * 3);
+    _c.setHex(SODIUM);
+    for (let i = 0; i < bn; i++) { barr[i * 3] = _c.r; barr[i * 3 + 1] = _c.g; barr[i * 3 + 2] = _c.b; }
+    bellGeo.setAttribute('color', new THREE.BufferAttribute(barr, 3));
+    this.geos.push(bellGeo);
+    const bell = new THREE.Mesh(bellGeo, this.mergedMat);
+    bell.position.y = -0.45; bell.castShadow = false;
+    this.bellPivot.add(bell);
+    this.liveGroup.add(this.bellPivot);
+    // Front lamp head on the unique emissive material: pulses with the toll.
+    const lampGeo = new THREE.SphereGeometry(0.26, 12, 10);
+    this.geos.push(lampGeo);
+    const head = new THREE.Mesh(lampGeo, this.lampMat);
+    head.position.set(CX - 1.25, 2.7, CZ - 4.2); head.castShadow = false;
+    this.liveGroup.add(head);
   }
 
   start() { if (!this.disposed && !this.live) this.beginSet(); }
@@ -123,82 +139,70 @@ export class RustDocksKerbDancers implements System {
 
   private beginSet() {
     this.live = true;
-    this.setStart = this.game.time;
-    this.setDur = 60 + Math.random() * 30;
-    this.steps = 0; this.joined = false; this.readyAt = 0;
-    this.beatAcc = 0; this.dropping = false; this.lastBeat = -1;
+    this.setEnd = this.game.time + SET_LEN;
+    this.holds = 0; this.readyAt = 0; this.tickAcc = 0; this.lastCycle = -1; this.tolling = false;
     this.liveGroup.visible = true;
     this.restRing.setVisible(false);
-    for (let i = 0; i < 10; i++) this.folk.setVisible(i, true);
-    this.game.hud.toast('BEAT SET', 'The crowd parts only on the drop - join and step on it');
-    (this.game as any).audio?.play('/assets/audio/kenney-interface-sounds/drop_002.ogg', { volume: 0.5, position: _p.set(CX, 1, CZ) });
+    for (let i = 0; i < 4; i++) this.folk.setVisible(i, true);
+    this.game.hud.toast('TIDE BELL SET', 'Hold only while the bell tolls - 150 seconds');
+    (this.game as any).audio?.play('/assets/audio/kenney-interface-sounds/impactBell_heavy_002.ogg', { volume: 0.6, position: _p.set(CX, 2, CZ) });
+  }
+
+  private startSet() {
+    if (this.live || this.disposed) return;
+    if (!charge(this.game, PAY.petty, 'tide bell set')) { this.game.hud.toast('NOT ENOUGH CASH', `${PAY.petty} dollars needed for the set`); return; }
+    this.beginSet();
   }
 
   private endSet() {
-    this.live = false;
-    this.joined = false;
-    this.nextSetAt = this.game.time + PERIOD;
-    this.dropping = false;
+    if (!this.live) return;
+    this.live = false; this.tolling = false;
     this.liveGroup.visible = false;
     this.restRing.setVisible(true);
-    for (let i = 0; i < 10; i++) this.folk.setVisible(i, false);
-    this.lampMat.emissiveIntensity = 0.6;
+    this.bellPivot.rotation.z = 0;
+    this.lampMat.emissiveIntensity = 0.55;
+    for (let i = 0; i < 4; i++) this.folk.setVisible(i, false);
     this.setHud('');
+    this.game.hud.toast('SET BANKED', `${this.holds} clean holds on the toll`);
   }
 
-  private onDrop(elapsed: number): boolean {
-    const phase = ((elapsed % BEAT) + BEAT) % BEAT;
-    return phase < DROP;
-  }
+  private isTolling(elapsed: number) { return ((elapsed % CYCLE) + CYCLE) % CYCLE < TOLL; }
 
   private attempt() {
-    if (!this.live || this.disposed) return;
-    if (this.game.time < this.readyAt) return;
-    const elapsed = this.game.time - this.setStart;
-    if (this.onDrop(elapsed)) {
-      this.steps++;
-      this.readyAt = this.game.time + BEAT;
-      this.game.bus.emit('cash', { amount: PAY.petty, reason: 'kerb dancers on the drop' });
+    if (!this.live || this.disposed || this.game.time < this.readyAt) return;
+    if (this.tolling) {
+      this.holds++;
+      this.readyAt = this.game.time + 1;
+      this.game.bus.emit('cash', { amount: PAY.petty, reason: 'tide bell clean hold' });
       (this.game as any).audio?.play('/assets/audio/kenney-interface-sounds/confirmation_001.ogg', { volume: 0.5, position: _p.set(CX, 1, CZ) });
-      if (this.steps >= 6) {
-        this.steps = 0;
-        this.game.bus.emit('cash', { amount: PAY.job, reason: 'kerb dancers six drops' });
-        this.game.hud.toast('SIX DROPS', `+${PAY.job} dollars bonus`);
+      if (this.holds >= 6) {
+        this.holds = 0;
+        this.game.bus.emit('cash', { amount: PAY.job, reason: 'tide bell six clean holds' });
+        this.game.hud.toast('SIX CLEAN HOLDS', `+${PAY.job} dollars bonus`);
       } else {
-        this.game.hud.toast('ON THE DROP', `${this.steps}/6 drops - +${PAY.petty} dollars`);
+        this.game.hud.toast('HOLD ON THE TOLL', `${this.holds}/6 clean - +${PAY.petty} dollars`);
       }
     } else {
-      this.readyAt = this.game.time + 10;
+      this.setEnd -= 10;
+      this.readyAt = this.game.time + 1;
       (this.game as any).audio?.play('/assets/audio/kenney-interface-sounds/error_004.ogg', { volume: 0.5, position: _p.set(CX, 1, CZ) });
-      this.game.hud.toast('FLAT STEP', 'Crowd was shut - 10 seconds off the floor');
+      this.game.hud.toast('HELD IN THE PAUSE', 'Bell was not tolling - 10 seconds off the set');
+      if (this.game.time >= this.setEnd) this.endSet();
     }
   }
 
-  /** 10 Hz while live: part / close the crowd and put the dancers on the beat. */
-  private beatTick(elapsed: number) {
-    const drop = this.onDrop(elapsed);
-    if (drop !== this.dropping) {
-      this.dropping = drop;
-      for (let i = 4; i < 10; i++) this.folk.act(i, drop ? 'cheer' : 'stand');
+  /** 10 Hz while live: bell strike on each new cycle, lamp and dancers follow the toll. */
+  private tollTick(elapsed: number) {
+    const cycle = Math.floor(elapsed / CYCLE);
+    if (cycle !== this.lastCycle) {
+      this.lastCycle = cycle;
+      (this.game as any).audio?.play('/assets/audio/kenney-interface-sounds/impactBell_heavy_002.ogg', { volume: 0.55, position: _p.set(CX, 2, CZ) });
     }
-    const beatIdx = Math.floor(elapsed / BEAT);
-    const phase = ((elapsed % BEAT) + BEAT) % BEAT / BEAT;
-    if (beatIdx !== this.lastBeat) {
-      this.lastBeat = beatIdx;
-      for (let i = 0; i < 4; i++) this.folk.beat(i, phase);
-    }
-    const r = drop ? OPEN_R : CLOSED_R;
+    const phase = ((elapsed % CYCLE) + CYCLE) % CYCLE / CYCLE;
     for (let i = 0; i < 4; i++) {
-      const dx = DANCER_OFF[i][0], dz = DANCER_OFF[i][1];
-      this.folk.setAt(i, CX + dx, 0, CZ + dz, Math.atan2(-dx, -dz));
+      this.folk.setAt(i, CX + 0.4 + DANCER_OFF[i][0], 0, CZ + DANCER_OFF[i][1], -Math.PI / 2);
       this.folk.beat(i, phase);
     }
-    for (let k = 0; k < 6; k++) {
-      const a = (k / 6) * Math.PI * 2 + 0.3;
-      const dx = Math.sin(a) * r, dz = Math.cos(a) * r;
-      this.folk.setAt(4 + k, CX + dx, 0, CZ + dz, Math.atan2(-dx, -dz));
-    }
-    this.lampMat.emissiveIntensity = drop ? 2.4 : 0.6;
   }
 
   private setHud(s: string) {
@@ -209,69 +213,56 @@ export class RustDocksKerbDancers implements System {
   update(dt: number) {
     if (this.disposed) return;
     const d = Math.min(dt, 0.05);
-    // 1 Hz: schedule (15:00-23:00, every 6 real minutes) and set expiry.
-    this.hzAcc += d;
-    if (this.hzAcc >= 1) {
-      this.hzAcc = 0;
-      const h = this.game.gfx.timeOfDay;
-      if (!this.live && this.game.time >= this.nextSetAt && h >= 15 && h < 23) this.beginSet();
-      if (this.live && this.game.time - this.setStart >= this.setDur) this.endSet();
-    }
     const cam = this.game.gfx.camera.position;
     if ((cam.x - CX) ** 2 + (cam.z - CZ) ** 2 > NEAR * NEAR) { this.group.visible = false; this.setHud(''); return; }
     this.group.visible = true;
-    if (!this.live) { this.setHud(''); return; }
-
-    // Beat check 10 Hz only while live.
-    this.beatAcc += d;
-    if (this.beatAcc >= 0.1) {
-      this.beatAcc = 0;
-      this.beatTick(this.game.time - this.setStart);
+    if (!this.live) {
+      this.setHud('');
+      if (!this.game.player.vehicle && !this.game.dead) {
+        const p = this.game.player.position;
+        if ((p.x - CX) ** 2 + (p.z - CZ) ** 2 < 36) {
+          (this.game as any).interact?.offer({
+            id: 'rust-docks-tide-set', x: CX, y: 1, z: CZ, r: 6, priority: 4,
+            label: `Start TIDE set - ${PAY.petty} dollars, 150 s`,
+            act: () => this.startSet(),
+          });
+        }
+      }
+      return;
     }
+
+    const elapsed = SET_LEN - (this.setEnd - this.game.time);
+    this.tolling = this.isTolling(elapsed);
+    if (this.game.time >= this.setEnd) { this.endSet(); return; }
+
+    this.tickAcc += d;
+    if (this.tickAcc >= 0.1) { this.tickAcc = 0; this.tollTick(elapsed); }
+    // One moving thing: bell swings and lamp pulses on the toll, settles in the pause.
+    this.bellPivot.rotation.z = this.tolling ? Math.sin(elapsed * 9) * 0.26 : 0;
+    this.lampMat.emissiveIntensity = this.tolling ? 2.4 + Math.sin(elapsed * 9) * 0.5 : 0.55;
+
     this.game.frameBlips.push(this.blip);
     const p = this.game.player.position;
-    const near = (p.x - CX) ** 2 + (p.z - CZ) ** 2 < 900;
-    if (!near) { this.setHud(''); return; }
-    const elapsed = this.game.time - this.setStart;
-    const wait = this.dropping ? 0 : BEAT - ((elapsed % BEAT) + BEAT) % BEAT;
-    if (this.game.time < this.readyAt) {
-      this.setHud(`FLAT STEP - ${Math.ceil(this.readyAt - this.game.time)}s off the floor`);
-    } else if (!this.joined) {
-      this.setHud('KERB DANCERS: join, then step on the drop');
-    } else if (this.dropping) {
-      this.setHud(`DROP NOW - hold to step, ${this.steps}/6`);
-    } else {
-      this.setHud(`Crowd shut - drop in ${wait.toFixed(1)}s, ${this.steps}/6`);
-    }
-    if (this.game.player.vehicle || this.game.dead) return;
-    const inter = (this.game as any).interact;
-    if (!inter || typeof inter.offer !== 'function') return;
-    if (!this.joined) {
-      if ((p.x - CX) ** 2 + (p.z - CZ) ** 2 < 36) {
-        inter.offer({
-          id: 'rust-docks-kerb-join', x: CX, y: 1, z: CZ, r: 6, priority: 4,
-          label: 'Join the kerb dancers - step on the drop',
-          act: () => { this.joined = true; this.game.hud.toast('ON THE FLOOR', 'Step only while the crowd parts'); },
-        });
-      }
-    } else if ((p.x - CX) ** 2 + (p.z - CZ) ** 2 < 25 && this.game.time >= this.readyAt) {
-      inter.offer({
-        id: 'rust-docks-kerb-step', x: CX, y: 1, z: CZ, r: 5, priority: 5, hold: 1,
-        label: this.dropping ? `STEP NOW - ${this.steps}/6, +${PAY.petty} dollars` : `Step on the drop - ${this.steps}/6`,
-        act: () => this.attempt(),
-      });
-    }
+    if ((p.x - CX) ** 2 + (p.z - CZ) ** 2 > 900) { this.setHud(''); return; }
+    const left = Math.max(0, Math.round(this.setEnd - this.game.time));
+    this.setHud(this.tolling
+      ? `TIDE BELL TOLLING - hold now, ${this.holds}/6, ${left}s`
+      : `Bell paused - wait for the toll, ${this.holds}/6, ${left}s`);
+    if (this.game.player.vehicle || this.game.dead || this.game.time < this.readyAt) return;
+    (this.game as any).interact?.offer({
+      id: 'rust-docks-tide-hold', x: CX, y: 1, z: CZ, r: 5, priority: 5, hold: HOLD_SECS,
+      label: this.tolling ? `HOLD ON THE TOLL - ${this.holds}/6, +${PAY.petty} dollars` : `Hold on the toll - ${this.holds}/6`,
+      act: () => this.attempt(),
+    });
   }
 
   debug() {
     return {
       active: this.live,
       visible: this.group.visible,
-      joined: this.joined,
-      dropping: this.dropping,
-      steps: this.steps,
-      setLeft: this.live ? Math.max(0, Math.round(this.setDur - (this.game.time - this.setStart))) : 0,
-      nextIn: this.live ? 0 : Math.max(0, Math.round(this.nextSetAt - this.game.time)),
+      tolling: this.tolling,
+      holds: this.holds,
+      setLeft: this.live ? Math.max(0, Math.round(this.setEnd - this.game.time)) : 0,
     };
   }
 
@@ -279,11 +270,10 @@ export class RustDocksKerbDancers implements System {
     this.disposed = true;
     this.live = false;
     this.folk.dispose();
-    this.floorRings.dispose();
     this.restRing.remove();
     this.game.gfx.scene.remove(this.group);
-    for (const g of this.lampGeos) g.dispose();
-    this.lampMat.dispose();
+    for (const g of this.geos) g.dispose();
+    this.lampMat.dispose(); // mergedMat is shared via mats.std - never dispose it
     this.hud?.remove();
     delete (this.game as any).rustDocksKerbDancers;
   }
