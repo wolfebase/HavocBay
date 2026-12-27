@@ -622,8 +622,8 @@ export class FeatureStreamer implements System {
       const since = this.orphanSince.get(geo);
       if (since === undefined && !force) { this.orphanSince.set(geo, t0); continue; }
       // orphan (in no drawn tree): garbage after GEO_GRACE. live but hidden (culled district, streamed-in feature far away):
-      // GPU buffers evicted after EVICT_GRACE, re-uploaded by three when it shows again
-      if (!force && t0 - since! < (isLive ? EVICT_GRACE : GEO_GRACE)) continue;
+      // Phones retain off-camera buffers for five sweep intervals. Keep the longer grace for textures and desktop.
+      if (!force && t0 - since! < (isLive ? (IS_MOBILE ? 5 * SWEEP_EVERY : EVICT_GRACE) : GEO_GRACE)) continue;
       this.orphanSince.delete(geo);
       if (!isLive) { const k = (geo.type || 'BufferGeometry') + (geo.name ? ':' + geo.name.replace(/[:@#].*$/, '').slice(0, 24) : ''); this.gpu.kinds[k] = (this.gpu.kinds[k] ?? 0) + 1; }
       try { release(geo, isLive ? 1 : 0); if (isLive) { evicted++; evictedGeos.add(geo); } else swept++; } catch { /* ignore */ }
