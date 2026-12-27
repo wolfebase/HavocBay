@@ -4,7 +4,7 @@
 
 **One coastal city. Bring a friend or build a piece of it.** Drive the waterfront, pick up jobs and explore on foot. The browser client runs on desktop and touch screens. A single Node process serves the city and hosts multiplayer.
 
-[Contributor board](https://wolfebase.github.io/HavocBay/) · [Playtest reports](https://github.com/wolfebase/HavocBay/issues) · [Contributing](CONTRIBUTING.md) · [Private reports](SECURITY.md) · [Art & audio](docs/CREDITS.md)
+[**Play Havoc Bay · 18+**](https://gtac.twolfe.io/) · [Contributor board](https://wolfebase.github.io/HavocBay/) · [Playtest reports](https://github.com/wolfebase/HavocBay/issues) · [Contributing](CONTRIBUTING.md) · [Private reports](SECURITY.md) · [Art & audio](docs/CREDITS.md)
 
 ## Play locally
 
