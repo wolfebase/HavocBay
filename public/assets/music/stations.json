@@ -1,0 +1,612 @@
+{
+ "version": 1,
+ "base": "/assets/music/",
+ "note": "HAVOC BAY radio. Every song is CC0 1.0 (public domain); see LICENSES.md. Loudness-normalised to about -16 LUFS, MP3 96 kbps.",
+ "stations": [
+  {
+   "id": "lowtide",
+   "name": "LOWTIDE",
+   "freq": "88.1",
+   "genre": "Lo-fi beats",
+   "tagline": "Low tide. No rush.",
+   "colour": "#7fb7ff",
+   "moods": [
+    "calm",
+    "drive",
+    "lobby"
+   ],
+   "vehicles": [
+    "sedan",
+    "delivery",
+    "bus",
+    "tractor"
+   ],
+   "districts": [
+    "Sandpiper Village",
+    "Central Park"
+   ],
+   "dj": [
+    "Traffic is a state of mind. Breathe.",
+    "Lowtide: the only station that never raises its voice.",
+    "Coffee's cold, beats are warm.",
+    "Slow lane, good vibes, Havoc Bay.",
+    "If you can hear the gulls over this, you are driving too slow. Which is perfect.",
+    "Rain on the windshield counts as percussion. We checked.",
+    "Lowtide 88.1. Studying, napping, or fleeing at a gentle pace."
+   ],
+   "tracks": [
+    {
+     "file": "lowtide/first-snow.mp3",
+     "title": "First Snow",
+     "artist": "Holizna",
+     "licence": "CC0 1.0",
+     "seconds": 171.2,
+     "source": "https://opengameart.org/content/lo-fi-and-chill-collection"
+    },
+    {
+     "file": "lowtide/keeping-cool.mp3",
+     "title": "Keeping Cool",
+     "artist": "Holizna",
+     "licence": "CC0 1.0",
+     "seconds": 151.9,
+     "source": "https://opengameart.org/content/lo-fi-and-chill-collection"
+    },
+    {
+     "file": "lowtide/blue-skies.mp3",
+     "title": "Blue Skies",
+     "artist": "Holizna",
+     "licence": "CC0 1.0",
+     "seconds": 172.7,
+     "source": "https://opengameart.org/content/happy-lo-fi-lofi-collection"
+    },
+    {
+     "file": "lowtide/letting-go-of-the-past.mp3",
+     "title": "Letting Go Of The Past",
+     "artist": "Holizna",
+     "licence": "CC0 1.0",
+     "seconds": 178.9,
+     "source": "https://opengameart.org/content/happy-lo-fi-lofi-collection"
+    }
+   ]
+  },
+  {
+   "id": "neon",
+   "name": "NEON FM",
+   "freq": "101.7",
+   "genre": "Synthwave",
+   "tagline": "Headlights on. Neon FM.",
+   "colour": "#ff3cac",
+   "moods": [
+    "drive",
+    "cinematic",
+    "chase"
+   ],
+   "vehicles": [
+    "sports",
+    "race"
+   ],
+   "districts": [
+    "Neon Strip"
+   ],
+   "dj": [
+    "Neon FM. The night is young and so is your fuel gauge.",
+    "Chrome, rain, and a long straight road.",
+    "If the Strip is calling, answer.",
+    "Midnight drive, all night long.",
+    "Somewhere on the Fortuna Bridge a sports car just found fifth gear. This one is for them.",
+    "Neon FM: we stopped the clocks in nineteen eighty-something and never looked back.",
+    "Turn the dash lights pink. Trust us."
+   ],
+   "tracks": [
+    {
+     "file": "neon/drama.mp3",
+     "title": "Drama",
+     "artist": "Holizna",
+     "licence": "CC0 1.0",
+     "seconds": 207.1,
+     "source": "https://opengameart.org/content/retro-wave-collection"
+    },
+    {
+     "file": "neon/we-used-to-dance.mp3",
+     "title": "We Used To Dance",
+     "artist": "Holizna",
+     "licence": "CC0 1.0",
+     "seconds": 206.4,
+     "source": "https://opengameart.org/content/retro-wave-collection"
+    },
+    {
+     "file": "neon/retro-soundtrack.mp3",
+     "title": "Retro Soundtrack",
+     "artist": "Holizna",
+     "licence": "CC0 1.0",
+     "seconds": 156.3,
+     "source": "https://opengameart.org/content/retro-wave-collection"
+    },
+    {
+     "file": "neon/midnight-drive.mp3",
+     "title": "Midnight Drive",
+     "artist": "congusbongus",
+     "licence": "CC0 1.0",
+     "seconds": 203.5,
+     "source": "https://opengameart.org/content/midnight-drive"
+    },
+    {
+     "file": "neon/synth-wave.mp3",
+     "title": "Synth Wave",
+     "artist": "Pro Sensory",
+     "licence": "CC0 1.0",
+     "seconds": 191.9,
+     "source": "https://opengameart.org/content/synth-wave"
+    }
+   ]
+  },
+  {
+   "id": "funktion",
+   "name": "FUNKTION",
+   "freq": "94.3",
+   "genre": "Funk & fusion",
+   "tagline": "Get on the one.",
+   "colour": "#ffb347",
+   "moods": [
+    "drive",
+    "chase"
+   ],
+   "vehicles": [
+    "muscle",
+    "taxi",
+    "van"
+   ],
+   "districts": [
+    "Crown Heights"
+   ],
+   "dj": [
+    "Funktion junction, what's your function?",
+    "Bass up, windows down.",
+    "That groove was brought to you by questionable life choices.",
+    "Get on the one, Havoc Bay!",
+    "Crown Heights cab drivers: this is your official tipping soundtrack.",
+    "Funktion 94.3. If your seat is not bouncing, check your suspension.",
+    "Slap bass is legal in all districts. We asked a lawyer. He was dancing."
+   ],
+   "tracks": [
+    {
+     "file": "funktion/eat.mp3",
+     "title": "Eat",
+     "artist": "Holizna",
+     "licence": "CC0 1.0",
+     "seconds": 177.8,
+     "source": "https://opengameart.org/content/funk-collection"
+    },
+    {
+     "file": "funktion/midnight-cruiser.mp3",
+     "title": "Midnight Cruiser",
+     "artist": "Zane Little Music",
+     "licence": "CC0 1.0",
+     "seconds": 144.4,
+     "source": "https://opengameart.org/content/midnight-cruiser"
+    },
+    {
+     "file": "funktion/freeway-fumes.mp3",
+     "title": "Freeway Fumes",
+     "artist": "Zane Little Music",
+     "licence": "CC0 1.0",
+     "seconds": 199.7,
+     "source": "https://opengameart.org/content/freeway-fumes"
+    },
+    {
+     "file": "funktion/empty-stretch.mp3",
+     "title": "Empty Stretch",
+     "artist": "Zane Little Music",
+     "licence": "CC0 1.0",
+     "seconds": 140.5,
+     "source": "https://opengameart.org/content/empty-stretch"
+    }
+   ]
+  },
+  {
+   "id": "costa",
+   "name": "COSTA BRISA",
+   "freq": "99.5",
+   "genre": "Bossa & beach lounge",
+   "tagline": "Sea breeze, all day.",
+   "colour": "#2ee6c5",
+   "moods": [
+    "calm"
+   ],
+   "vehicles": [],
+   "districts": [
+    "Sunset Shore"
+   ],
+   "dj": [
+    "Sea breeze, sunset, and nobody's in a hurry.",
+    "Costa Brisa: music with salt on it.",
+    "Slow down, the shore will wait.",
+    "A little samba for the sidewalk.",
+    "Sunset Shore, golden hour, top down. You know what to do.",
+    "Costa Brisa 99.5. Sand in the floor mats since forever."
+   ],
+   "tracks": [
+    {
+     "file": "costa/bossa-town.mp3",
+     "title": "Bossa Town",
+     "artist": "KarateStudios",
+     "licence": "CC0 1.0",
+     "seconds": 95.6,
+     "source": "https://opengameart.org/content/bossa-town"
+    },
+    {
+     "file": "costa/honey-bear.mp3",
+     "title": "Honey Bear",
+     "artist": "TinyWorlds",
+     "licence": "CC0 1.0",
+     "seconds": 79.9,
+     "source": "https://opengameart.org/content/honey-bear"
+    },
+    {
+     "file": "costa/two-left-socks.mp3",
+     "title": "Two Left Socks",
+     "artist": "congusbongus",
+     "licence": "CC0 1.0",
+     "seconds": 200.1,
+     "source": "https://opengameart.org/content/two-left-socks"
+    },
+    {
+     "file": "costa/vintage-hawaii.mp3",
+     "title": "Vintage Hawaii",
+     "artist": "Tarush Singhal",
+     "licence": "CC0 1.0",
+     "seconds": 113.4,
+     "source": "https://opengameart.org/content/vintage-hawaii"
+    }
+   ]
+  },
+  {
+   "id": "island",
+   "name": "ISLAND PULSE",
+   "freq": "105.9",
+   "genre": "Reggae & island grooves",
+   "tagline": "One love, one lane.",
+   "colour": "#7cff6b",
+   "moods": [
+    "calm"
+   ],
+   "vehicles": [],
+   "districts": [
+    "Isla Fortuna"
+   ],
+   "dj": [
+    "One love, one lane.",
+    "Island Pulse, the heartbeat of the bay.",
+    "No worries. Mind the cops.",
+    "Roots, rhythm, and a cool breeze.",
+    "Ferry to Isla Fortuna leaves on the hour. The groove leaves right now.",
+    "Island Pulse 105.9: tuned by the tide, powered by the sun."
+   ],
+   "tracks": [
+    {
+     "file": "island/reggae.mp3",
+     "title": "Reggae",
+     "artist": "Pro Sensory",
+     "licence": "CC0 1.0",
+     "seconds": 235.5,
+     "source": "https://opengameart.org/content/reggae"
+    },
+    {
+     "file": "island/happy-ukulele-island.mp3",
+     "title": "Happy Ukulele Island",
+     "artist": "Tarush Singhal",
+     "licence": "CC0 1.0",
+     "seconds": 135.8,
+     "source": "https://opengameart.org/content/happy-ukelele-island-surfing-theme"
+    }
+   ]
+  },
+  {
+   "id": "redline",
+   "name": "REDLINE 97",
+   "freq": "97.1",
+   "genre": "Rock & drive",
+   "tagline": "Loud pedal. Louder radio.",
+   "colour": "#ff4b3a",
+   "moods": [
+    "chase"
+   ],
+   "vehicles": [
+    "truck",
+    "firetruck",
+    "police"
+   ],
+   "districts": [
+    "Rust Docks"
+   ],
+   "dj": [
+    "Redline 97: if it ain't shaking the mirrors, it ain't rock.",
+    "Floor it. We'll handle the soundtrack.",
+    "Guitars up! Insurance down!",
+    "This one is for everyone currently being chased.",
+    "Rust Docks, three stars, one lane. Redline is riding shotgun.",
+    "Redline 97. Your engine light is on. So are we."
+   ],
+   "tracks": [
+    {
+     "file": "redline/fight-for-better-future.mp3",
+     "title": "Fight For Better Future",
+     "artist": "nene",
+     "licence": "CC0 1.0",
+     "seconds": 136.3,
+     "source": "https://opengameart.org/content/fight-for-better-future-rockmetal"
+    },
+    {
+     "file": "redline/fires-uptown.mp3",
+     "title": "Fires Uptown",
+     "artist": "Holizna",
+     "licence": "CC0 1.0",
+     "seconds": 185.3,
+     "source": "https://opengameart.org/content/retro-wave-collection"
+    },
+    {
+     "file": "redline/cyber-anxiety.mp3",
+     "title": "Cyber Anxiety",
+     "artist": "Holizna",
+     "licence": "CC0 1.0",
+     "seconds": 169.9,
+     "source": "https://opengameart.org/content/retro-wave-collection"
+    }
+   ]
+  },
+  {
+   "id": "afterglow",
+   "name": "AFTERGLOW",
+   "freq": "103.3",
+   "genre": "House & dance-pop",
+   "tagline": "The dancefloor never closes.",
+   "colour": "#b26bff",
+   "moods": [
+    "drive"
+   ],
+   "vehicles": [],
+   "districts": [
+    "Neon Strip"
+   ],
+   "dj": [
+    "Afterglow: four on the floor, forever.",
+    "Hands up if you just ran a red light. Actually, hands on the wheel.",
+    "The bay never sleeps, and neither do we.",
+    "Warehouse party, loading dock, bring a friend.",
+    "Afterglow 103.3. The bass you feel in the car park is us. You are welcome.",
+    "Club Marea opens at ten. We started at nine."
+   ],
+   "tracks": [
+    {
+     "file": "afterglow/back-in-the-80s.mp3",
+     "title": "Back In The 80s",
+     "artist": "Holizna",
+     "licence": "CC0 1.0",
+     "seconds": 239.9,
+     "source": "https://opengameart.org/content/happy-pop-electronic-collection"
+    },
+    {
+     "file": "afterglow/earth.mp3",
+     "title": "Earth",
+     "artist": "Holizna",
+     "licence": "CC0 1.0",
+     "seconds": 198.4,
+     "source": "https://opengameart.org/content/happy-pop-electronic-collection"
+    },
+    {
+     "file": "afterglow/funky-house.mp3",
+     "title": "Funky House",
+     "artist": "Of Far Different Nature",
+     "licence": "CC0 1.0",
+     "seconds": 68.7,
+     "source": "https://opengameart.org/content/funky-house"
+    }
+   ]
+  },
+  {
+   "id": "backbeat",
+   "name": "BACKBEAT 91",
+   "freq": "91.7",
+   "genre": "Instrumental hip-hop",
+   "tagline": "Beats, no hassle.",
+   "colour": "#ffe14d",
+   "moods": [
+    "drive"
+   ],
+   "vehicles": [
+    "suv",
+    "ambulance"
+   ],
+   "districts": [
+    "Rust Docks",
+    "Crown Heights"
+   ],
+   "dj": [
+    "Backbeat 91. Instrumentals for your inner monologue.",
+    "Nod your head if you're paying attention.",
+    "No lyrics, no problem.",
+    "Dusty drums on a dusty road.",
+    "Backbeat 91: the beat drops, your wanted level does not.",
+    "Parked outside the corner store with the bass on? You are our target audience."
+   ],
+   "tracks": [
+    {
+     "file": "backbeat/city-in-the-rearview.mp3",
+     "title": "City In The Rearview",
+     "artist": "Holizna",
+     "licence": "CC0 1.0",
+     "seconds": 173.5,
+     "source": "https://opengameart.org/content/chill-beats-collection"
+    },
+    {
+     "file": "backbeat/chills.mp3",
+     "title": "Chills",
+     "artist": "Holizna",
+     "licence": "CC0 1.0",
+     "seconds": 173,
+     "source": "https://opengameart.org/content/chills"
+    },
+    {
+     "file": "backbeat/opinions.mp3",
+     "title": "Opinions",
+     "artist": "Holizna",
+     "licence": "CC0 1.0",
+     "seconds": 167.9,
+     "source": "https://opengameart.org/content/chill-beats-collection"
+    }
+   ]
+  },
+  {
+   "id": "smoke",
+   "name": "SMOKE & KEYS",
+   "freq": "107.5",
+   "genre": "Jazz",
+   "tagline": "Late set, low lights.",
+   "colour": "#d9a066",
+   "moods": [
+    "calm"
+   ],
+   "vehicles": [],
+   "districts": [
+    "Crown Heights"
+   ],
+   "dj": [
+    "Smoke & Keys: it's always one in the morning somewhere.",
+    "Improvised, like your driving.",
+    "A little jazz for the getaway.",
+    "Pour something strong. Drive something slow.",
+    "Smoke & Keys 107.5, broadcasting from a basement in Crown Heights with excellent acoustics and questionable wiring."
+   ],
+   "tracks": [
+    {
+     "file": "smoke/mocha-frapp.mp3",
+     "title": "Mocha Frapp",
+     "artist": "Pro Sensory",
+     "licence": "CC0 1.0",
+     "seconds": 126,
+     "source": "https://opengameart.org/content/mocha-frapp"
+    },
+    {
+     "file": "smoke/giant-steps-but-smooth.mp3",
+     "title": "Giant Steps But Smooth",
+     "artist": "Pro Sensory",
+     "licence": "CC0 1.0",
+     "seconds": 132,
+     "source": "https://opengameart.org/content/giant-steps-but-smooth"
+    },
+    {
+     "file": "smoke/jazz-chromatic.mp3",
+     "title": "Jazz Chromatic",
+     "artist": "Pro Sensory",
+     "licence": "CC0 1.0",
+     "seconds": 71,
+     "source": "https://opengameart.org/content/jazz-chromatic"
+    }
+   ]
+  },
+  {
+   "id": "score",
+   "name": "HAVOC BAY",
+   "freq": "",
+   "genre": "Original score",
+   "tagline": "Cinematic bed for flyovers and story beats",
+   "colour": "#9fd8ff",
+   "hidden": true,
+   "moods": [
+    "cinematic"
+   ],
+   "dj": [],
+   "tracks": [
+    {
+     "file": "score/synthwave-4k.mp3",
+     "title": "Synthwave 4k",
+     "artist": "The Cynic Project (cynicmusic)",
+     "licence": "CC0 1.0",
+     "seconds": 154.3,
+     "source": "https://opengameart.org/content/calm-ambient-1-synthwave-4k"
+    },
+    {
+     "file": "score/night-driving.mp3",
+     "title": "Night Driving",
+     "artist": "Holizna",
+     "licence": "CC0 1.0",
+     "seconds": 131,
+     "source": "https://opengameart.org/content/relaxing-instrumentals-collection"
+    }
+   ]
+  },
+  {
+   "id": "lobby",
+   "name": "HAVOC BAY",
+   "freq": "",
+   "genre": "Lobby",
+   "tagline": "Title screen, pause and menus",
+   "colour": "#b6ff3c",
+   "hidden": true,
+   "moods": [
+    "lobby"
+   ],
+   "dj": [],
+   "tracks": [
+    {
+     "file": "lobby/beginning-4.mp3",
+     "title": "Beginning 4",
+     "artist": "Holizna",
+     "licence": "CC0 1.0",
+     "seconds": 143.1,
+     "source": "https://opengameart.org/content/title-screens-beginnings-collection"
+    },
+    {
+     "file": "lobby/beginning-7.mp3",
+     "title": "Beginning 7",
+     "artist": "Holizna",
+     "licence": "CC0 1.0",
+     "seconds": 137.9,
+     "source": "https://opengameart.org/content/title-screens-beginnings-collection"
+    }
+   ]
+  }
+ ],
+ "moods": {
+  "drive": [
+   "neon",
+   "lowtide",
+   "funktion",
+   "backbeat",
+   "afterglow"
+  ],
+  "chase": [
+   "redline",
+   "neon",
+   "funktion"
+  ],
+  "cinematic": [
+   "score",
+   "neon"
+  ],
+  "calm": [
+   "lowtide",
+   "costa",
+   "smoke",
+   "island"
+  ],
+  "lobby": [
+   "lobby",
+   "lowtide"
+  ]
+ },
+ "ads": [
+  "BAY MUTUAL AUTO: we have seen your driving. So have our premiums.",
+  "TORQUE 5W motor oil: for engines that have been through things. Possibly a canal.",
+  "CROWN HEIGHTS LOFTS: exposed brick, exposed beams, and a helicopter spotlight included at no extra cost.",
+  "RUST DOCKS SELF STORAGE: we do not ask what is in the crate. Please do not tell us.",
+  "KRAKEN KOLA ZERO: all the tentacles, none of the sugar.",
+  "TIDEWATER MOTEL: lie low in comfort. Cash only. Ice machine under investigation.",
+  "SUNSET SHORE SPF 900: for when the sun and the police chopper are both on you.",
+  "PARK N GO VALET: we will have your car back by Tuesday. Probably this Tuesday.",
+  "LUCKY GULL LOTTO: the odds are terrible, but the gull is very confident.",
+  "PULSE OS: now with a radio app. Finally, something on your phone that will not call you back.",
+  "FORTUNA BRIDGE TOLL PASS: because swimming to the island takes longer. Terms, conditions and tides apply.",
+  "HARBOR ROAST espresso: tastes like a night shift on the docks, in a good way."
+ ]
+}

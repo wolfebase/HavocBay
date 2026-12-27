@@ -1,0 +1,9 @@
+{
+  "name": "havocbay-server",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": { "start": "node main.ts", "check": "tsc -p . --noEmit" },
+  "dependencies": { "ws": "^8.18.0", "obscenity": "^0.4.3" },
+  "devDependencies": { "@types/ws": "^8.5.12", "@types/node": "^24.0.0", "typescript": "^7.1.2" }
+}

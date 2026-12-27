@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#071323">
+<meta name="description" content="Build a small piece of Havoc Bay, a multiplayer browser city. Pick a task, take a brief to your own editor and test it locally.">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'none'; object-src 'none'; form-action 'none'">
+<title>Havoc Bay | Contributor board</title>
+<link rel="stylesheet" href="board.css">
+<script src="board.js" defer></script>
+</head>
+<body>
+<header><a class="brand" href="./"><span>HB</span> Contributor board</a><a href="https://github.com/wolfebase/HavocBay">View on GitHub ↗</a></header>
+<main>
+<img class="banner" src="bay.svg" width="1400" height="400" alt="Havoc Bay. A multiplayer city on the water at sunset.">
+<div class="intro"><div><h1>Build a piece of the bay.</h1>
+<p>Choose a small change. Take the brief to your editor or AI assistant, test it on your machine, then open a pull request.</p></div>
+<a class="action" href="https://github.com/wolfebase/HavocBay#play-locally">Play locally <span>↗</span></a></div>
+<section aria-label="Starter tasks">
+<div id="list"><h2>Choose a task</h2>
+<a id="fallback" href="tasks.json">Read the task briefs</a></div>
+<article aria-live="polite">
+<div id="file"></div><h3 id="title">Start with a fork</h3>
+<p id="scope">Use your own workspace. Your credentials stay with your tools.</p>
+<h4>How to check</h4><p id="test">Run npm run verify and play through the change.</p>
+<div class="actions"><button id="copy" hidden>Copy brief</button>
+<a href="https://github.com/wolfebase/HavocBay/issues">Check open issues ↗</a></div>
+<textarea id="manual" aria-label="Brief to copy" readonly hidden></textarea>
+</article>
+</section>
+<footer><span>Havoc Bay · Play is 18+</span><a href="https://github.com/wolfebase/HavocBay/blob/main/CONTRIBUTING.md">Contribution guide</a>
+<a href="https://github.com/wolfebase/HavocBay/blob/main/SECURITY.md">Private reports</a></footer>
+</main>
+</body></html>

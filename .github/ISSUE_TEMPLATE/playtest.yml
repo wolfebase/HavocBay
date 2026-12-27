@@ -1,0 +1,24 @@
+name: Playtest report
+description: Describe a reproducible issue on desktop or phone
+title: "[Playtest] "
+body:
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      description: Include the spot, actions and what you expected. Keep names, cookies, logs and private links out of the issue.
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device and browser
+      placeholder: Phone, Safari, landscape
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened instead?
+    validations:
+      required: true
