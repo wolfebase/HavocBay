@@ -12,13 +12,32 @@
  * Show spot: -517,2,-200,21,-560,1,-215.
  */
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Game, System, Blip } from '../core/Game';
 import type { Vehicle } from '../entities/Vehicle';
 import { VEHICLE_SPECS } from '../entities/Vehicle';
 import { CharacterModel, MODELS, randomLook } from '../entities/CharacterModel';
 import { inst, type InstHandle } from '../render/SharedInst';
-import { props } from '../render/PropKit';
+import { mats } from '../render/Mats';
 import { PAY } from './Bank';
+
+const _c = new THREE.Color();
+function tint(g: THREE.BufferGeometry, hex: number): THREE.BufferGeometry {
+  const gg = g.toNonIndexed();
+  const n = gg.attributes.position.count;
+  const arr = new Float32Array(n * 3);
+  _c.setHex(hex);
+  for (let i = 0; i < n; i++) arr.set([_c.r, _c.g, _c.b], i * 3);
+  gg.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+  return gg;
+}
+function place(g: THREE.BufferGeometry, x: number, y: number, z: number, ry = 0, rx = 0, rz = 0): THREE.BufferGeometry {
+  if (rz) g.rotateZ(rz);
+  if (rx) g.rotateX(rx);
+  if (ry) g.rotateY(ry);
+  g.translate(x, y, z);
+  return g;
+}
 
 const CX = -560, CZ = -215, NEAR = 300; // chase-lane anchor (cars, far check, blip)
 const POST_X = -517, POST_Z = -200; // east-strip front: lookout post + CHASE sign + ring only
@@ -52,11 +71,15 @@ export class QuayApronChase implements System {
   private lookout = false;
   private lookoutT = 0;
   private lookoutStood = false;
+  private myGeos: THREE.BufferGeometry[] = [];
+  private signMat: THREE.MeshBasicMaterial | null = null;
+  private signTex: THREE.CanvasTexture | null = null;
+  private lastPedVisible = false;
 
   constructor(private game: Game) {
     (game as any).quayApronChase = this;
     this.group.name = 'quay-apron-chase';
-    props.add(this.group, 'sign', { x: POST_X, z: POST_Z, rotY: Math.PI / 2, text: 'CHASE', color: 0xffd23f });
+    this.build();
     this.ring = inst.add('ring', { x: POST_X, y: 0.06, z: POST_Z, scale: 2.5, color: 0xffd23f, owner: this.group });
     this.game.gfx.scene.add(this.group);
     const ped = new CharacterModel(MODELS.man);
@@ -75,6 +98,92 @@ export class QuayApronChase implements System {
     this.game.bus.on('playerDied', () => { if (!this.disposed) this.endLookout(false, 'WIPED OUT'); });
   }
 
+  private build() {
+    const solid: THREE.BufferGeometry[] = [];
+    const glow: THREE.BufferGeometry[] = [];
+    const B = (arr: THREE.BufferGeometry[], w: number, h: number, d: number, hex: number, x: number, y: number, z: number, ry = 0, rx = 0, rz = 0) =>
+      arr.push(place(tint(new THREE.BoxGeometry(w, h, d), hex), x, y, z, ry, rx, rz));
+    const C = (arr: THREE.BufferGeometry[], r: number, h: number, seg: number, hex: number, x: number, y: number, z: number, ry = 0) =>
+      arr.push(place(tint(new THREE.CylinderGeometry(r, r, h, seg), hex), x, y, z, ry));
+    const K = (r: number, h: number, seg: number, hex: number, x: number, y: number, z: number) =>
+      solid.push(place(tint(new THREE.ConeGeometry(r, h, seg), hex), x, y, z));
+    const S = (r: number, hex: number, x: number, y: number, z: number) =>
+      glow.push(place(tint(new THREE.SphereGeometry(r, 10, 8), hex), x, y, z));
+    // Lookout front (faces +x, toward the Show spot / lane approach).
+    B(solid, 7, 0.08, 8, 0x3a3d42, POST_X + 1, 0.04, POST_Z);
+    B(solid, 0.15, 0.1, 7.4, 0xffd23f, POST_X + 3.4, 0.09, POST_Z);
+    B(solid, 0.35, 3.4, 0.35, 0x2e3136, POST_X + 1.2, 1.7, POST_Z - 2.2);
+    B(solid, 0.35, 3.4, 0.35, 0x2e3136, POST_X + 1.2, 1.7, POST_Z + 2.2);
+    B(solid, 0.45, 0.35, 5.0, 0x2e3136, POST_X + 1.2, 3.35, POST_Z);
+    B(solid, 1.2, 1.05, 3.6, 0x6b4a2e, POST_X + 0.6, 0.53, POST_Z);
+    B(solid, 1.5, 0.12, 3.9, 0x9a6b3f, POST_X + 0.6, 1.12, POST_Z);
+    B(solid, 2.2, 0.22, 5.2, 0x33566e, POST_X + 1.2, 3.55, POST_Z);
+    B(solid, 0.15, 0.12, 5.3, 0xffd23f, POST_X + 2.32, 3.55, POST_Z);
+    B(solid, 0.18, 1.3, 4.4, 0x15171a, POST_X + 1.45, 2.55, POST_Z); // sign backing
+    B(solid, 1.1, 1.1, 1.1, 0x6b4a2e, POST_X + 3.6, 0.55, POST_Z + 2.8, 0.3);
+    B(solid, 0.8, 0.8, 0.8, 0x8a6b3f, POST_X + 3.6, 1.5, POST_Z + 2.8, 0.5);
+    B(solid, 0.9, 0.9, 0.9, 0x8a3a2a, POST_X + 3.4, 0.45, POST_Z - 2.9, -0.2);
+    C(solid, 0.45, 1.1, 10, 0x4a6a7a, POST_X + 3.4, 0.55, POST_Z + 0.6);
+    C(solid, 0.18, 0.9, 8, 0xd8322a, POST_X + 2.6, 0.45, POST_Z - 3.4);
+    C(solid, 0.18, 0.9, 8, 0xd8322a, POST_X + 2.6, 0.45, POST_Z + 3.4);
+    K(0.32, 0.7, 10, 0xff7a1a, POST_X + 2.2, 0.35, POST_Z - 3.7);
+    K(0.32, 0.7, 10, 0xff7a1a, POST_X + 2.2, 0.35, POST_Z + 3.7);
+    C(solid, 0.09, 4.2, 8, 0x2e3136, POST_X + 3.8, 2.1, POST_Z - 3.8);
+    B(solid, 0.5, 0.18, 0.35, 0x2e3136, POST_X + 3.6, 4.25, POST_Z - 3.8);
+    // Roadside delineators, 4 m off the lane centres (z -213 / -217).
+    for (const z of [-209, -221]) {
+      C(solid, 0.12, 1.6, 8, 0x8a6a2a, POST_X + 10, 0.8, z);
+      B(solid, 0.3, 0.3, 0.3, 0xff7a1a, POST_X + 10, 1.75, z);
+    }
+    B(glow, 0.08, 0.12, 4.6, 0xffd23f, POST_X + 2.28, 3.15, POST_Z);
+    B(glow, 0.06, 0.12, 3.6, 0xff8833, POST_X + 1.22, 0.85, POST_Z);
+    S(0.22, 0xff4444, POST_X + 1.2, 3.95, POST_Z);
+    S(0.18, 0xffd23f, POST_X + 10, 2.05, -209);
+    S(0.18, 0xffd23f, POST_X + 10, 2.05, -221);
+    const sg = mergeGeometries(solid, false);
+    const gg = mergeGeometries(glow, false);
+    solid.forEach((g) => g.dispose()); glow.forEach((g) => g.dispose());
+    if (sg) {
+      this.myGeos.push(sg);
+      const m = new THREE.Mesh(sg, mats.std({ color: 0xffffff, vertexColors: true, roughness: 0.85, metalness: 0.08 }));
+      m.name = 'quay-apron-front'; m.castShadow = false; m.receiveShadow = true;
+      m.matrixAutoUpdate = false; m.updateMatrix(); this.group.add(m);
+    }
+    if (gg) {
+      this.myGeos.push(gg);
+      const m = new THREE.Mesh(gg, mats.basic({ vertexColors: true }));
+      m.name = 'quay-apron-glow'; m.castShadow = false; m.receiveShadow = false;
+      m.matrixAutoUpdate = false; m.updateMatrix(); this.group.add(m);
+    }
+    const cv = document.createElement('canvas'); cv.width = 512; cv.height = 140;
+    const ctx = cv.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = '#111318'; ctx.fillRect(0, 0, 512, 140);
+      ctx.strokeStyle = '#ffd23f'; ctx.lineWidth = 10; ctx.strokeRect(10, 10, 492, 120);
+      ctx.fillStyle = '#ffd23f'; ctx.font = '900 84px Rajdhani, sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('CHASE', 256, 74);
+    }
+    this.signTex = new THREE.CanvasTexture(cv);
+    this.signTex.colorSpace = THREE.SRGBColorSpace;
+    this.signMat = mats.uniqueBasic({ map: this.signTex });
+    const sp: THREE.BufferGeometry[] = [];
+    sp.push(place(new THREE.PlaneGeometry(4, 1.1).toNonIndexed(), POST_X + 1.56, 2.55, POST_Z, Math.PI / 2));
+    sp.push(place(new THREE.PlaneGeometry(4, 1.1).toNonIndexed(), POST_X + 1.34, 2.55, POST_Z, -Math.PI / 2));
+    const sgeo = mergeGeometries(sp, false);
+    sp.forEach((g) => g.dispose());
+    if (sgeo) {
+      this.myGeos.push(sgeo);
+      const m = new THREE.Mesh(sgeo, this.signMat);
+      m.name = 'quay-apron-sign'; m.castShadow = false; m.receiveShadow = false;
+      m.matrixAutoUpdate = false; m.updateMatrix(); this.group.add(m);
+    }
+  }
+  private setGroupVisible(v: boolean) { if (this.group.visible !== v) this.group.visible = v; }
+  private setPedVisible(v: boolean) {
+    if (v === this.lastPedVisible) return;
+    this.lastPedVisible = v;
+    if (this.ped) this.ped.object.visible = v;
+  }
   busy(): boolean { return this.active || this.lookout; }
   private open(): boolean { const h = this.game.gfx.timeOfDay; return h >= 19 || h < 2; }
   debug() {
@@ -105,7 +214,7 @@ export class QuayApronChase implements System {
     this.police = this.spawnCar('police', WPS[0][0] - 22, WPS[0][1], Math.PI / 2, 0x1a2a4a);
     if (!this.fleeing || !this.police) { this.clearCars(); return; }
     this.police.siren = true;
-    if (this.ped) this.ped.object.visible = true;
+    this.setPedVisible(true);
     this.active = true; this.chaseT = 0;
     this.chaseLen = 60 + Math.random() * 30;
     this.wp = 0; this.warned = false; this.farParked = false;
@@ -119,7 +228,7 @@ export class QuayApronChase implements System {
   private endChase() {
     if (!this.active) return;
     this.active = false;
-    if (this.ped) this.ped.object.visible = false;
+    this.setPedVisible(false);
     if (this.lookout) this.endLookout(this.lookoutStood, this.lookoutStood ? 'The chase cleared the apron' : 'Left the post early');
     this.clearCars();
     this.nextIn = 90 + Math.random() * 60;
@@ -166,18 +275,20 @@ export class QuayApronChase implements System {
   }
 
   update(dt: number) {
-    const d = Math.min(dt, 0.05);
     const cam = this.game.gfx.camera.position;
     const dx = cam.x - CX, dz = cam.z - CZ;
-    const near = dx * dx + dz * dz <= NEAR * NEAR;
-    this.group.visible = near;
-    if (!near) {
+    if (dx * dx + dz * dz > NEAR * NEAR) {
+      const p = this.game.player.position;
+      const rideNear = (p.x - POST_X) ** 2 + (p.z - POST_Z) ** 2 <= 60 * 60 || (p.x - CX) ** 2 + (p.z - CZ) ** 2 <= 60 * 60;
+      this.setGroupVisible(rideNear);
       if (this.active && !this.farParked) {
         this.farParked = true;
         for (const v of [this.fleeing, this.police]) if (v && !v.destroyed) { v.input.throttle = 0; v.input.steer = 0; v.input.handbrake = true; }
       }
       return;
     }
+    const d = Math.min(dt, 0.05);
+    this.setGroupVisible(true);
     this.farParked = false;
     const isOpen = this.open();
     if (isOpen && !this.prevOpen) this.nextIn = 90 + Math.random() * 60;
@@ -202,7 +313,7 @@ export class QuayApronChase implements System {
       if (f && !f.destroyed) {
         const w = WPS[this.wp];
         if (this.steerTo(f, w[0], w[1], 22 + Math.sin(this.game.time * 0.13) * 3) < 9) this.wp = (this.wp + 1) % WPS.length;
-      } else { this.active = false; if (this.ped) this.ped.object.visible = false; }
+      } else { this.active = false; this.setPedVisible(false); }
       if (c && !c.destroyed) {
         const w = WPS[this.wp];
         this.steerTo(c, w[0], w[1], 20.5);
@@ -249,6 +360,10 @@ export class QuayApronChase implements System {
     this.active = false; this.lookout = false;
     this.clearCars();
     this.game.gfx.scene.remove(this.group);
+    for (const g of this.myGeos) g.dispose();
+    this.myGeos.length = 0;
+    this.signTex?.dispose(); this.signTex = null;
+    this.signMat?.dispose(); this.signMat = null;
     this.ring.remove();
     this.hud?.remove();
     this.setHud('');

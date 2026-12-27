@@ -38,7 +38,7 @@ const _c = new THREE.Color();
 const _c2 = new THREE.Color();
 
 function colBox(w: number, h: number, d: number, x: number, y: number, z: number, yaw: number, color: number): THREE.BufferGeometry {
-  const g = new THREE.BoxGeometry(w, h, d).toNonIndexed();
+  const g = new THREE.BoxGeometry(w, h, d);
   _c.set(color); const n = g.attributes.position.count;
   const col = new Float32Array(n * 3);
   for (let i = 0; i < n; i++) { col[i * 3] = _c.r; col[i * 3 + 1] = _c.g; col[i * 3 + 2] = _c.b; }

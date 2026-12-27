@@ -14,20 +14,27 @@ export const birth = { on: !IS_MOBILE && !/[?&]charfast=0/.test(typeof location 
 const BUDGET = 5;
 const slims = new Map<string, THREE.Object3D>(), bounds = new Map<string, { s: THREE.Sphere; b: THREE.Box3 }>();
 
-const queue: (() => void)[] = []; let armed = false, spent = 0, t0 = 0;
+const queue: (() => void)[] = []; let armed = false, running = false, spent = 0, t0 = 0;
 function arm() {
   if (armed) return; armed = true; let ran = false;
   const go = () => { if (ran) return; ran = true; armed = false; spent = 0; next(); };
   requestAnimationFrame(go); setTimeout(go, 120); // a page that does not draw still gets its people
 }
-function next() { const f = queue.shift(); birth.waiting = queue.length; if (f) f(); }
+function next() { const f = queue.shift(); birth.waiting = queue.length; if (f) { running = true; f(); } }
 /** wait for this character's turn; every turn ends with done() */
 export function turn(): Promise<void> {
   if (!birth.on) return Promise.resolve();
-  return new Promise((ok) => { queue.push(() => { t0 = performance.now(); ok(); }); birth.waiting = queue.length; birth.longestQueue = Math.max(birth.longestQueue, queue.length); if (performance.now() - t0 > 2000) armed = false; /* a turn that never ended must not hold the others */ arm(); });
+  return new Promise((ok) => {
+    queue.push(() => { t0 = performance.now(); ok(); });
+    birth.waiting = queue.length;
+    birth.longestQueue = Math.max(birth.longestQueue, queue.length);
+    // One wake-up for the whole burst. During a long boot t0 is still zero, not a hung turn.
+    if (!running) arm();
+  });
 }
 export function done() {
   if (!birth.on) return;
+  running = false;
   const ms = performance.now() - t0; birth.n++; birth.ms += ms; birth.max = Math.max(birth.max, ms); spent += ms;
   if (!queue.length) return;
   if (spent < BUDGET) next(); else arm();

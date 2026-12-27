@@ -1,259 +1,220 @@
 /**
- * S3578 - Crown Heights north row: a market cart tips its fruit on the z = -492 kerb.
- * The fruit chains: one tipped crate knocks the next toward the kerb, so you stop
- * the chain at the kerb, not at the cart. Pavement at (-224, -480), ground y 0.
- * A tip auto-starts every 5 real minutes and lasts 60-90 s. Hold 1 s on a rolling
- * crate for PAY.petty; a crate lost past the kerb costs 10 s; 6 stopped pay PAY.job.
+ * S4409 - Crown Heights north row: the balance is the tip.
+ * A stone cart front on the pavement north of street z = -492 (-224, -480),
+ * with one balance rail merged into the front. The load on the rail
+ * balances left then right; a cart only tips clean while the load is
+ * still leaning your way. One offer starts a 150 s run for PAY.petty:
+ * stand on the side the load leans to and hold to tip it. A wrong-way
+ * hold costs 10 s, a spill past the edge costs 10 s, and 6 clean tips
+ * bank PAY.job.
  */
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Game, System, Blip } from '../core/Game';
-import { CharacterModel, MODELS, randomLook } from '../entities/CharacterModel';
+import { charge } from '../core/Wallet';
 import { mats } from '../render/Mats';
-import { inst } from '../render/SharedInst';
-import { prop } from '../render/PropInst';
+import { inst, type InstHandle } from '../render/SharedInst';
 import { props } from '../render/PropKit';
 import { PAY } from './Bank';
+import type { Vehicle } from '../entities/Vehicle';
 
 const CX = -224, CZ = -480;
-const NEAR = 300;
-const CART_Z = -478.5;
-const KERB_Z = -483.0;
-const LOST_Z = -484.2;
-const N_CRATES = 8;
-const NEED = 6;
-const HOLD_S = 1;
-const STEP = 1 / 30;
-
-const FRUIT = [0xe0492f, 0xffb13c, 0x3fbf4a, 0xd83a6e, 0xffe14d, 0x9be15d, 0xff7a2a, 0xc86dd8];
-
-interface Crate { state: 'queued' | 'rolling' | 'stopped' | 'lost'; x: number; y: number; z: number; vx: number; vy: number; vz: number; travel: number; rot: number; spin: number; }
-
-function coloured(geo: THREE.BufferGeometry, color: number): THREE.BufferGeometry {
-  const c = new THREE.Color(color);
-  const n = geo.attributes.position.count;
-  const a = new Float32Array(n * 3);
-  for (let i = 0; i < n; i++) { a[i * 3] = c.r; a[i * 3 + 1] = c.g; a[i * 3 + 2] = c.b; }
-  geo.setAttribute('color', new THREE.BufferAttribute(a, 3));
-  return geo;
-}
-
-const _m = new THREE.Matrix4();
-const _q = new THREE.Quaternion();
-const _e = new THREE.Euler();
+const NEAR = 300, DURATION = 150, NEED = 6, HOLD_S = 1;
+const WALL_Z = CZ - 1.2;
+const RAIL_Y = 2.55, RAIL_Z = CZ + 1.0;
+const LEAN_MIN = 0.32, SPILL = 1.05;
 const _v = new THREE.Vector3();
-const _s = new THREE.Vector3(0.55, 0.55, 0.55);
 
 export class CrownNorthCartTip implements System {
-  static anchor = { x: CX, z: CZ, r: 40 };
+  static anchor = { x: CX, z: CZ, r: 60 };
   private group = new THREE.Group();
-  private liveGroup = new THREE.Group();
-  private cartGroup = new THREE.Group();
-  private ownGeos: THREE.BufferGeometry[] = [];
-  private hullMat = mats.std({ vertexColors: true, roughness: 0.7, metalness: 0.3 });
-  private crates!: ReturnType<typeof inst.batch>;
-  private ring!: ReturnType<typeof inst.add>;
-  private ped: CharacterModel | null = null;
-  private blip: Blip = { x: CX, z: CZ, color: '#ffd23f', size: 8 };
   private hud: HTMLDivElement | null = null;
   private lastHud = '';
   private disposed = false;
+  private ring!: InstHandle;
+  private blip: Blip = { x: CX, z: CZ, color: '#ffd23f', size: 8 };
+  private hullMat = mats.std({ vertexColors: true, roughness: 0.7, metalness: 0.3 });
+  private lampMat: THREE.MeshStandardMaterial | null = null;
+  private frontGeo: THREE.BufferGeometry | null = null;
+  private loadGeo: THREE.BufferGeometry | null = null;
+  private lampGeo: THREE.SphereGeometry | null = null;
+  private loadPivot = new THREE.Group();
+  private car: Vehicle | null = null;
   private active = false;
-  private left = 75;
-  private elapsed = 0;
-  private stopped = 0;
-  private lost = 0;
-  private nextAuto = 300;
-  private simAcc = 0;
-  private sinceLaunch = 99;
-  private cratesArr: Crate[] = [];
-  private lastVisible: boolean | null = null;
-  private lastRingKey = '';
+  private timeLeft = 0;
+  private clean = 0;
+  private spills = 0;
+  private lean = 0;
+  private leanV = 0;
+  private tipLock = 0;
+  private spillT = 0;
+  private lastRingX = 1e9;
 
   constructor(private game: Game) {
     (game as any).crownNorthCartTip = this;
     this.group.name = 'crown-north-cart-tip';
-    this.liveGroup.name = 'crown-north-cart-tip-live';
-    this.liveGroup.visible = false;
-    this.group.add(this.liveGroup);
     game.gfx.scene.add(this.group);
-    this.buildCart();
-    this.liveGroup.add(this.cartGroup);
-    this.crates = inst.batch(prop('crateUnit'), N_CRATES, { owner: this.liveGroup, base: new THREE.Matrix4().makeScale(0.55, 0.55, 0.55) });
-    for (let i = 0; i < N_CRATES; i++) {
-      this.crates.setColorAt(i, new THREE.Color(FRUIT[i]));
-      this.cratesArr.push({ state: 'queued', x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, travel: 0, rot: 0, spin: 0 });
-    }
-    this.poseCrates();
-    props.add(this.group, 'neon', { x: CX - 3.4, y: 3.0, z: CART_Z - 0.5, rotY: Math.PI, text: 'CART', color: 0xffd23f });
-    this.ring = inst.add('ring', { x: CX, y: 0.06, z: CZ, scale: 3, color: 0xffd23f, owner: this.group });
-    this.spawnPed();
-    if (game.hud?.region) {
-      this.hud = document.createElement('div');
-      this.hud.style.cssText = 'font:700 18px Rajdhani,sans-serif;color:#ffd98a;text-shadow:0 2px 4px #000;pointer-events:none;text-align:center';
-      game.hud.region('bc').appendChild(this.hud);
-    }
-    game.bus.on('playerDied', () => { if (!this.disposed && this.active) this.end(false, 'You went down mid-tip'); });
+    this.buildFront();
+    this.buildLoad();
+    this.ring = inst.add('ring', { x: CX, y: 0.05, z: CZ, scale: 3, color: 0xffd23f, owner: this.group });
+    try {
+      this.car = this.game.spawnVehicle('sedan', new THREE.Vector3(CX + 10, 0.9, -485.5), Math.PI / 2, 0x1f8f4a);
+      this.car.input.handbrake = true;
+    } catch { this.car = null; }
+    this.hud = document.createElement('div');
+    this.hud.style.cssText = 'font:700 18px Rajdhani,sans-serif;color:#ffd98a;text-shadow:0 2px 4px #000;pointer-events:none;text-align:center';
+    game.hud.region('bc').appendChild(this.hud);
+    game.bus.on('playerDied', () => { if (!this.disposed) this.stop(); });
+    try {
+      const phone = (game as any).phone;
+      if (phone && typeof phone.registerApp === 'function') phone.registerApp({
+        key: 'crowncart', name: 'CART TIP', glyph: 'C', bg: '#c0392b',
+        rows: () => [
+          { t: 'Crown North Cart Tip', s: this.active ? `${this.clean}/6 clean tips - ${Math.ceil(this.timeLeft)}s - hold the lean side` : `${PAY.petty} entry, 6 clean tips pay ${PAY.job}`, c: '#ffd23f' },
+          { t: this.active ? 'Balance the load' : 'Start a tip', s: this.active ? 'Wrong-way holds and spills cost 10 s' : '150 seconds, tip with the lean', act: () => { if (!this.active) this.start(); } },
+        ],
+      });
+    } catch { /* phone optional */ }
   }
 
   busy(): boolean { return this.active; }
-  stop() { if (this.active) this.end(false, 'Tip called off'); }
+  stop() { if (this.active) this.end(false); }
   cancel() { this.stop(); }
   abort() { this.stop(); }
 
   start() {
     if (this.active || this.disposed || this.game.dead) return;
-    this.active = true;
-    this.left = 60 + Math.random() * 30;
-    this.elapsed = 0; this.stopped = 0; this.lost = 0;
-    this.simAcc = 0; this.sinceLaunch = 99;
-    for (const c of this.cratesArr) { c.state = 'queued'; c.travel = 0; c.vx = 0; c.vy = 0; c.vz = 0; c.rot = 0; c.spin = 0; }
-    this.poseCrates();
-    this.game.bus.emit('mission', { kind: 'start', id: 'crown-north-cart-tip', text: `Stop ${NEED} crates before the kerb` });
-    this.game.hud.toast('CART TIPPING!', `Stop ${NEED} crates at the kerb - ${Math.ceil(this.left)} s`);
-    (this.game as any).audio?.play('/assets/audio/kenney-impact-sounds/impactSoft_heavy_001.ogg', { volume: 0.6, position: new THREE.Vector3(CX, 1, CZ) });
+    if (!charge(this.game, PAY.petty, 'cart tip entry')) { this.game.hud.toast('NOT ENOUGH CASH', `${PAY.petty} dollars to tip the cart`); return; }
+    this.active = true; this.timeLeft = DURATION; this.clean = 0; this.spills = 0;
+    this.lean = 0.3; this.leanV = 0; this.tipLock = 0; this.spillT = 0;
+    this.game.hud.toast('CART TIPPING!', `Hold the side the load leans - ${NEED} clean tips pay ${PAY.job} dollars`);
+    this.game.bus.emit('mission', { kind: 'start', id: 'crown-north-cart-tip', text: `Balance tip - ${NEED} clean tips` });
+    this.playSound('bong_001');
   }
 
-  private buildCart() {
+  private part(parts: THREE.BufferGeometry[], geo: THREE.BufferGeometry, x: number, y: number, z: number, rx: number, ry: number, rz: number, hex: number) {
+    const g = geo.index ? geo.toNonIndexed() : geo;
+    g.rotateX(rx); g.rotateY(ry); g.rotateZ(rz); g.translate(x, y, z);
+    const n = g.attributes.position.count;
+    const col = new Float32Array(n * 3);
+    const c = new THREE.Color(hex);
+    for (let i = 0; i < n; i++) { col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b; }
+    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    parts.push(g);
+  }
+
+  private buildFront() {
     const parts: THREE.BufferGeometry[] = [];
-    const put = (geo: THREE.BufferGeometry, color: number, x: number, y: number, z: number, rx = 0, ry = 0, rz = 0) => {
-      geo.rotateX(rx); geo.rotateY(ry); geo.rotateZ(rz);
-      parts.push(coloured(geo.toNonIndexed(), color).translate(x, y, z));
-    };
-    const cz = CART_Z;
-    // Foot, bed and rails - wood with a teal paint trim.
-    put(new THREE.BoxGeometry(2.2, 0.14, 1.4), 0x6b4a2a, CX, 0.42, cz);
-    put(new THREE.BoxGeometry(2.2, 0.22, 1.4), 0x8a5a3a, CX, 0.58, cz);
-    put(new THREE.BoxGeometry(2.2, 0.16, 0.08), 0x2f8f8f, CX, 0.82, cz - 0.66);
-    put(new THREE.BoxGeometry(2.2, 0.16, 0.08), 0x2f8f8f, CX, 0.82, cz + 0.66);
-    put(new THREE.BoxGeometry(0.08, 0.16, 1.4), 0x2f8f8f, CX - 1.06, 0.82, cz);
-    put(new THREE.BoxGeometry(0.08, 0.16, 1.4), 0x2f8f8f, CX + 1.06, 0.82, cz);
-    // Four spoked wheels.
-    for (const wx of [-0.85, 0.85]) for (const wz of [-0.5, 0.5]) {
-      put(new THREE.CylinderGeometry(0.36, 0.36, 0.12, 12), 0x3a3f44, CX + wx, 0.36, cz + wz, Math.PI / 2);
-      put(new THREE.CylinderGeometry(0.08, 0.08, 0.16, 8), 0xd4a017, CX + wx, 0.36, cz + wz, Math.PI / 2);
+    const STONE = 0xb8b0a0, STONE2 = 0x8f887b, GREEN = 0x1f8f4a, GOLD = 0xffd23f, DARK = 0x3a352c, WOOD = 0x8a5a3a;
+    const box = (w: number, h: number, d: number, x: number, y: number, z: number, hex: number) => this.part(parts, new THREE.BoxGeometry(w, h, d), x, y, z, 0, 0, 0, hex);
+    // Stone cart front facing north (+z), on the pavement north of the street.
+    box(13, 3.8, 0.7, CX, 1.9, WALL_Z, STONE);
+    box(13.6, 0.5, 1.1, CX, 0.25, WALL_Z, STONE2);
+    box(13.6, 0.4, 1.1, CX, 3.95, WALL_Z, STONE2);
+    box(0.14, 0.45, 12.6, CX, 2.95, WALL_Z + 0.38, GREEN);
+    box(0.14, 0.18, 12.6, CX, 3.55, WALL_Z + 0.38, GOLD);
+    box(0.14, 0.18, 12.6, CX, 0.75, WALL_Z + 0.38, GOLD);
+    for (const px of [-6.2, 6.2]) box(1.1, 3.8, 0.8, CX + px, 1.9, WALL_Z, STONE2);
+    // Balance rail: posts, a gold top rail and a dark under-rail, merged in.
+    for (const px of [-4.2, 4.2]) {
+      this.part(parts, new THREE.CylinderGeometry(0.09, 0.11, RAIL_Y, 8), CX + px, RAIL_Y / 2, RAIL_Z, 0, 0, 0, DARK);
+      box(0.3, 0.1, 0.3, CX + px, RAIL_Y + 0.12, RAIL_Z, GREEN);
     }
-    // Handles toward the vendor, canopy posts and a striped awning over the fruit.
-    put(new THREE.BoxGeometry(0.08, 0.08, 0.9), 0x2f8f8f, CX - 0.8, 0.95, cz + 1.1, 0.35);
-    put(new THREE.BoxGeometry(0.08, 0.08, 0.9), 0x2f8f8f, CX + 0.8, 0.95, cz + 1.1, 0.35);
-    for (const px of [-0.95, 0.95]) for (const pz of [-0.55, 0.55]) put(new THREE.BoxGeometry(0.09, 1.7, 0.09), 0x6b4a2a, CX + px, 1.8, cz + pz);
-    for (let i = 0; i < 5; i++) put(new THREE.BoxGeometry(0.46, 0.06, 1.3), i % 2 ? 0xffffff : 0xe0492f, CX - 0.95 + i * 0.48, 2.68, cz);
-    // A couple of melons sitting on the bed beside the crate stack.
-    put(new THREE.SphereGeometry(0.16, 10, 8), 0x3fbf4a, CX - 0.75, 0.85, cz - 0.35);
-    put(new THREE.SphereGeometry(0.16, 10, 8), 0x3fbf4a, CX + 0.78, 0.85, cz + 0.4);
-    const merged = mergeGeometries(parts, false);
+    box(9.2, 0.16, 0.16, CX, RAIL_Y, RAIL_Z, GOLD);
+    box(9.2, 0.1, 0.1, CX, RAIL_Y - 0.3, RAIL_Z, DARK);
+    // Cart bed and wheels under the rail.
+    box(3.4, 0.22, 1.3, CX, 0.6, RAIL_Z, WOOD);
+    box(3.4, 0.14, 0.08, CX, 0.82, RAIL_Z - 0.62, GREEN);
+    box(3.4, 0.14, 0.08, CX, 0.82, RAIL_Z + 0.62, GREEN);
+    for (const wx of [-1.2, 1.2]) for (const wz of [-0.5, 0.5]) {
+      this.part(parts, new THREE.CylinderGeometry(0.36, 0.36, 0.12, 12), CX + wx, 0.36, RAIL_Z + wz, Math.PI / 2, 0, 0, DARK);
+      this.part(parts, new THREE.CylinderGeometry(0.09, 0.09, 0.16, 8), CX + wx, 0.36, RAIL_Z + wz, Math.PI / 2, 0, 0, GOLD);
+    }
+    const geo = mergeGeometries(parts, false);
     parts.forEach((g) => g.dispose());
-    if (!merged) return;
-    this.ownGeos.push(merged);
-    const mesh = new THREE.Mesh(merged, this.hullMat);
-    mesh.castShadow = false; mesh.receiveShadow = true;
-    mesh.matrixAutoUpdate = false; mesh.updateMatrix();
+    if (geo) {
+      this.frontGeo = geo;
+      const front = new THREE.Mesh(geo, this.hullMat);
+      front.castShadow = false; front.receiveShadow = true;
+      front.matrixAutoUpdate = false; front.updateMatrix();
+      front.userData.noBatch = true;
+      this.group.add(front);
+    }
+    // Front lamp: one unique emissive material, pulsed in update().
+    this.lampMat = mats.unique({ color: 0x442e00, emissive: 0xffd23f, emissiveIntensity: 1 });
+    this.lampGeo = new THREE.SphereGeometry(0.24, 10, 8);
+    const lamp = new THREE.Mesh(this.lampGeo, this.lampMat);
+    lamp.position.set(CX, 4.35, WALL_Z + 0.4);
+    lamp.castShadow = false;
+    this.group.add(lamp);
+    // At most 6 PropKit props.
+    props.add(this.group, 'neon', { x: CX, y: 3.15, z: WALL_Z + 0.7, text: 'CART', color: 0xffd23f });
+    props.add(this.group, 'lamp', { x: CX + 5.5, z: CZ + 2.6 });
+    props.add(this.group, 'floodlight', { x: CX - 5.5, z: CZ + 2.6, color: 0xffd23f });
+    props.add(this.group, 'cones', { x: CX - 3, z: CZ + 4.2, rotY: Math.PI / 2, color: 0xffd23f });
+    props.add(this.group, 'crates', { x: CX + 3.2, z: CZ + 4.2 });
+    props.add(this.group, 'barrier', { x: CX - 5, z: CZ + 4.2, color: 0x1f8f4a });
+  }
+
+  private buildLoad() {
+    // The tipping load: stacked crates and fruit, centred on the rail pivot.
+    const parts: THREE.BufferGeometry[] = [];
+    const box = (w: number, h: number, d: number, x: number, y: number, z: number, hex: number) => this.part(parts, new THREE.BoxGeometry(w, h, d), x, y, z, 0, 0, 0, hex);
+    box(1.7, 0.45, 0.9, 0, -0.55, 0, 0x8a5a3a);
+    box(1.35, 0.4, 0.8, 0.1, -0.12, 0, 0xa8743f);
+    box(0.85, 0.4, 0.7, -0.15, 0.28, 0, 0xc98f4a);
+    box(1.8, 0.08, 1.0, 0, -0.8, 0, 0x1f8f4a);
+    for (const [fx, fy, fz, fc] of [[-0.5, 0.55, 0.1, 0xe0492f], [0.15, 0.6, -0.15, 0xffb13c], [0.55, 0.52, 0.2, 0x3fbf4a], [-0.2, 0.5, -0.25, 0xd83a6e]] as const) {
+      this.part(parts, new THREE.SphereGeometry(0.17, 10, 8), fx, fy, fz, 0, 0, 0, fc);
+    }
+    const geo = mergeGeometries(parts, false);
+    parts.forEach((g) => g.dispose());
+    if (!geo) return;
+    this.loadGeo = geo;
+    const mesh = new THREE.Mesh(geo, this.hullMat);
+    mesh.castShadow = false;
     mesh.userData.noBatch = true;
-    this.cartGroup.add(mesh);
+    this.loadPivot.position.set(CX, RAIL_Y, RAIL_Z);
+    this.loadPivot.add(mesh);
+    this.group.add(this.loadPivot);
   }
 
-  private spawnPed() {
-    try {
-      const m = new CharacterModel(MODELS.man);
-      m.applyLook(randomLook('worker', false, () => 0.47));
-      m.object.position.set(CX + 1.7, 0, CZ - 1.2);
-      m.object.rotation.y = Math.PI;
-      m.whenReady.then(() => m.play('idle', 0)).catch(() => {});
-      this.liveGroup.add(m.object);
-      this.ped = m;
-    } catch { this.ped = null; }
+  private playSound(name: string) {
+    (this.game as any).audio?.play(`/assets/audio/kenney-interface-sounds/${name}.ogg`, { volume: 0.5, position: _v.set(CX, 2, CZ) });
   }
 
-  private stackPos(i: number, out: { x: number; y: number; z: number }) {
-    const layer = Math.floor(i / 4), slot = i % 4;
-    out.x = CX - 0.34 + (slot % 2) * 0.68;
-    out.z = CART_Z - 0.34 + Math.floor(slot / 2) * 0.68;
-    out.y = 0.98 + layer * 0.56;
-  }
-
-  private poseCrates() {
-    const p = { x: 0, y: 0, z: 0 };
-    for (let i = 0; i < N_CRATES; i++) {
-      const c = this.cratesArr[i];
-      if (c.state === 'queued') this.stackPos(i, p);
-      else { p.x = c.x; p.y = c.y; p.z = c.z; }
-      if (c.state === 'lost') { this.crates.handles[i].setVisible(false); continue; }
-      this.crates.handles[i].setVisible(true);
-      _e.set(0, c.rot, 0); _q.setFromEuler(_e);
-      _v.set(p.x, p.y, p.z);
-      _m.compose(_v, _q, _s);
-      this.crates.setMatrixAt(i, _m);
-    }
-  }
-
-  private launchNext() {
-    for (let i = 0; i < N_CRATES; i++) {
-      const c = this.cratesArr[i];
-      if (c.state !== 'queued') continue;
-      const p = { x: 0, y: 0, z: 0 };
-      this.stackPos(i, p);
-      c.state = 'rolling'; c.x = p.x; c.y = p.y; c.z = p.z - 0.15;
-      c.vx = (i % 2 ? 0.16 : -0.16) + (Math.random() - 0.5) * 0.1;
-      c.vy = 1.5; c.vz = -(1.35 + i * 0.08);
-      c.travel = 0; c.spin = (Math.random() - 0.5) * 1.6;
-      this.sinceLaunch = 0;
-      (this.game as any).audio?.play('/assets/audio/kenney-impact-sounds/impactSoft_heavy_001.ogg', { volume: 0.4, position: new THREE.Vector3(c.x, 1, c.z) });
-      return;
-    }
-  }
-
-  private stepSim() {
-    this.sinceLaunch += STEP;
-    let rolling: Crate | null = null;
-    for (const c of this.cratesArr) if (c.state === 'rolling') { rolling = c; break; }
-    if (!rolling && this.sinceLaunch > 0.6) this.launchNext();
-    else if (rolling && (this.sinceLaunch > 2.3 || rolling.travel > 1.8)) this.launchNext();
-    for (const c of this.cratesArr) {
-      if (c.state !== 'rolling') continue;
-      c.vy -= 9.8 * STEP;
-      c.x += c.vx * STEP; c.y += c.vy * STEP; c.z += c.vz * STEP;
-      c.vz *= 1 - 0.12 * STEP;
-      if (c.y < 0.28) { c.y = 0.28; c.vy = 0; }
-      c.travel += Math.abs(c.vz) * STEP;
-      c.rot += c.spin * STEP;
-      if (c.z <= LOST_Z) {
-        c.state = 'lost'; this.lost++;
-        this.left = Math.max(0, this.left - 10);
-        this.game.hud.toast('PAST THE KERB!', `Crate ${this.lost} lost -10 s`);
-        (this.game as any).audio?.play('/assets/audio/kenney-interface-sounds/error_004.ogg', { volume: 0.5, position: new THREE.Vector3(c.x, 1, c.z) });
-      }
-    }
-    this.poseCrates();
-  }
-
-  private stopCrate(c: Crate) {
-    if (!this.active || c.state !== 'rolling') return;
-    c.state = 'stopped'; c.vx = 0; c.vy = 0; c.vz = 0;
-    this.stopped++;
-    this.game.bus.emit('cash', { amount: PAY.petty, reason: 'cart tip crate stopped' });
-    this.game.hud.toast(`CRATE STOPPED ${this.stopped}/${NEED}`, `+${PAY.petty} dollars - held at the kerb`);
-    (this.game as any).audio?.play('/assets/audio/kenney-interface-sounds/drop_002.ogg', { volume: 0.5, position: new THREE.Vector3(c.x, 1, c.z) });
-    this.poseCrates();
-    if (this.stopped >= NEED) this.end(true, `${NEED} crates held - the row cheered`);
-  }
-
-  private end(won: boolean, why: string) {
-    if (!this.active) return;
-    this.active = false;
-    this.liveGroup.visible = false;
-    this.cartGroup.rotation.x = 0;
-    this.nextAuto = this.game.time + 300;
-    for (const c of this.cratesArr) { c.state = 'queued'; c.vx = 0; c.vy = 0; c.vz = 0; c.rot = 0; }
-    this.poseCrates();
-    this.lastRingKey = 'rest'; this.ring.set(CX, 0.06, CZ, 3);
-    this.setHud('');
-    if (won) {
-      this.game.bus.emit('cash', { amount: PAY.job, reason: 'cart tip six stopped' });
-      this.game.bus.emit('mission', { kind: 'pass', id: 'crown-north-cart-tip', text: `${NEED} crates stopped` });
-      this.game.hud.toast('TIP SAVED!', `${why} - +${PAY.job} dollars`);
+  private holdTip(side: number) {
+    // side -1 = west, +1 = east. Judged when the hold completes.
+    if (!this.active || this.disposed || this.tipLock > 0) return;
+    this.tipLock = 1.1;
+    if (this.lean * side > LEAN_MIN) {
+      this.clean++;
+      this.lean *= 0.22; this.leanV = -this.leanV * 0.3;
+      this.game.hud.toast(`CLEAN TIP ${this.clean}/${NEED}`, 'Tipped with the lean');
+      this.playSound('confirmation_001');
+      if (this.clean >= NEED) this.end(true);
+    } else if (this.lean * side < -LEAN_MIN) {
+      this.timeLeft -= 10;
+      this.game.hud.toast('WRONG WAY!', '-10 s - hold the side the load leans to');
+      this.playSound('error_004');
     } else {
-      this.game.bus.emit('mission', { kind: 'fail', id: 'crown-north-cart-tip', text: why });
-      this.game.hud.toast('TIP OVER', why);
+      this.game.hud.toast('WAIT FOR THE LEAN', 'The load has not committed yet');
+      this.playSound('error_004');
+    }
+  }
+
+  private end(banked: boolean) {
+    if (!this.active) return;
+    this.active = false; this.tipLock = 0; this.spillT = 0;
+    this.setHud('');
+    if (banked) {
+      this.game.bus.emit('cash', { amount: PAY.job, reason: 'crown cart tip - six clean tips' });
+      this.game.hud.toast('CART BANKED!', `+${PAY.job} dollars - six clean tips`);
+      this.game.bus.emit('mission', { kind: 'pass', id: 'crown-north-cart-tip', text: `${NEED} clean tips` });
+      this.playSound('confirmation_002');
+    } else {
+      this.game.hud.toast('TIP OVER', `${this.clean}/${NEED} clean tips`);
+      this.game.bus.emit('mission', { kind: 'fail', id: 'crown-north-cart-tip', text: `${this.clean} clean tips` });
     }
   }
 
@@ -261,66 +222,62 @@ export class CrownNorthCartTip implements System {
     if (this.disposed) return;
     const cam = this.game.gfx.camera.position;
     const dx = cam.x - CX, dz = cam.z - CZ;
-    const distSq = dx * dx + dz * dz;
-    if (!this.active && distSq < NEAR * NEAR && this.game.time >= this.nextAuto) this.start();
-    if (distSq > NEAR * NEAR) {
-      if (this.lastVisible !== false) { this.lastVisible = false; this.group.visible = false; }
-      return;
-    }
-    if (this.lastVisible !== true) { this.lastVisible = true; this.group.visible = true; }
-    this.liveGroup.visible = this.active;
+    if (dx * dx + dz * dz >= NEAR * NEAR) { this.group.visible = false; return; }
+    this.group.visible = true;
     const d = Math.min(dt, 0.05);
-    if (this.active) {
-      this.left -= d; this.elapsed += d;
-      this.simAcc += d;
-      while (this.simAcc >= STEP) { this.simAcc -= STEP; this.stepSim(); }
-      const lean = Math.min(1, this.elapsed / 1.5) * -0.055;
-      if (Math.abs(this.cartGroup.rotation.x - lean) > 1e-4) this.cartGroup.rotation.x = lean;
-      if (this.left <= 0) { this.end(false, 'The tip window closed'); return; }
-      if (this.cratesArr.every((c) => c.state === 'stopped' || c.state === 'lost')) {
-        this.end(this.stopped >= NEED, `${this.stopped} stopped, ${this.lost} lost`); return;
+    const t = this.game.time;
+    if (this.lampMat) this.lampMat.emissiveIntensity = 0.7 + Math.sin(t * 2.4) * 0.45 + (this.active ? 0.6 : 0);
+    if (this.tipLock > 0) this.tipLock -= d;
+    if (this.spillT > 0) this.spillT -= d;
+    // At rest the load still balances left then right, gently.
+    if (!this.active) this.lean = Math.sin(t * 0.85) * 0.5 + Math.sin(t * 0.37) * 0.12;
+    else {
+      this.timeLeft -= d;
+      this.leanV += (this.lean * 2.2 - this.leanV * 0.55 + Math.sin(t * 1.1) * 0.45) * d;
+      this.lean += this.leanV * d;
+      if (this.lean >= SPILL || this.lean <= -SPILL) {
+        this.spills++;
+        this.timeLeft -= 10;
+        this.spillT = 0.6;
+        this.lean = 0; this.leanV = (Math.random() < 0.5 ? -1 : 1) * 0.6;
+        this.game.hud.toast('LOAD SPILLED!', '-10 s - tip it before it goes over');
+        this.playSound('error_004');
       }
-    } else if (Math.abs(this.cartGroup.rotation.x) > 1e-4) {
-      this.cartGroup.rotation.x = 0;
+      if (this.timeLeft <= 0) { this.end(false); return; }
     }
-    if (this.active && distSq < 120 * 120) this.ped?.update(dt);
+    this.loadPivot.position.x = CX + this.lean * 0.85;
+    this.loadPivot.position.y = RAIL_Y - Math.abs(this.lean) * 0.12 - (this.spillT > 0 ? (0.6 - this.spillT) * 0.5 : 0);
+    this.loadPivot.rotation.z = -this.lean * 0.5;
     const p = this.game.player.position;
-    const nearCart = !this.game.player.vehicle && !this.game.dead && Math.hypot(p.x - CX, p.z - CZ) < 7;
-    if (!this.active) {
-      if (nearCart) {
+    const onFoot = !this.game.player.vehicle && !this.game.dead;
+    const pNear = onFoot && (p.x - CX) ** 2 + (p.z - CZ) ** 2 < 49;
+    if (this.active) {
+      this.setHud(`CART TIP ${this.clean}/${NEED} - lean ${this.lean < -LEAN_MIN ? 'WEST' : this.lean > LEAN_MIN ? 'EAST' : 'centre'} - ${Math.ceil(this.timeLeft)}s`);
+      if (onFoot && pNear) {
+        const sideWord = this.lean < -LEAN_MIN ? 'WEST' : this.lean > LEAN_MIN ? 'EAST' : 'centre';
         (this.game as any).interact?.offer({
-          id: 'crown-north-cart-tip-start', x: CX, y: 1.2, z: CZ, r: 6, priority: 4,
-          label: `Tip the cart - stop ${NEED} crates for ${PAY.job} dollars`,
-          act: () => this.start(),
+          id: 'crown-cart-west', x: CX - 2.4, y: 1, z: RAIL_Z + 0.2, r: 3.4, priority: 5, hold: HOLD_S,
+          label: `Hold WEST - load ${sideWord} - ${this.clean}/${NEED}`,
+          act: () => this.holdTip(-1),
         });
-        this.setHud('CART TIP - tap the prompt to tip the cart');
-      } else this.setHud('');
-      if (this.lastRingKey !== 'rest') { this.lastRingKey = 'rest'; this.ring.set(CX, 0.06, CZ, 3); }
-      return;
+        (this.game as any).interact?.offer({
+          id: 'crown-cart-east', x: CX + 2.4, y: 1, z: RAIL_Z + 0.2, r: 3.4, priority: 5, hold: HOLD_S,
+          label: `Hold EAST - load ${sideWord} - ${this.clean}/${NEED}`,
+          act: () => this.holdTip(1),
+        });
+      }
+      const rx = CX + this.lean * 0.85;
+      if (Math.abs(rx - this.lastRingX) > 0.05) { this.lastRingX = rx; this.ring.set(rx, 0.06, RAIL_Z, 2); }
+    } else {
+      this.setHud(pNear ? `CART TIP - ${PAY.petty} dollars entry, 6 clean tips pay ${PAY.job}` : '');
+      if (pNear) (this.game as any).interact?.offer({
+        id: 'crown-cart-start', x: CX, y: 1, z: CZ, r: 7, priority: 5,
+        label: `Start the balance tip - ${PAY.petty} dollars entry`,
+        act: () => this.start(),
+      });
+      if (this.lastRingX !== CX) { this.lastRingX = CX; this.ring.set(CX, 0.06, CZ, 3); }
     }
     this.game.frameBlips.push(this.blip);
-    // One offer: the nearest rolling crate to the player, hold 1 s to stop it.
-    let target: Crate | null = null, best = 49;
-    for (const c of this.cratesArr) {
-      if (c.state !== 'rolling') continue;
-      const dd = (p.x - c.x) ** 2 + (p.z - c.z) ** 2;
-      if (dd < best) { best = dd; target = c; }
-    }
-    if (target && !this.game.player.vehicle && !this.game.dead && (nearCart || best < 36)) {
-      (this.game as any).interact?.offer({
-        id: 'crown-north-cart-tip-stop', x: target.x, y: 1, z: target.z, r: 3.5, priority: 5, hold: HOLD_S,
-        label: `Hold to stop the crate - ${this.stopped + 1}/${NEED}, +${PAY.petty} dollars`,
-        act: () => this.stopCrate(target!),
-      });
-    }
-    if (target) {
-      const key = 'crate';
-      if (this.lastRingKey !== key) this.lastRingKey = key;
-      this.ring.set(target.x, 0.06, target.z, 1.3);
-    } else if (this.lastRingKey !== 'rest') {
-      this.lastRingKey = 'rest'; this.ring.set(CX, 0.06, CZ, 3);
-    }
-    this.setHud(`CART TIP ${this.stopped}/${NEED} stopped, ${this.lost} lost - ${Math.ceil(this.left)}s`);
   }
 
   private setHud(s: string) {
@@ -329,18 +286,20 @@ export class CrownNorthCartTip implements System {
   }
 
   debug() {
-    return { active: this.active, visible: this.group.visible, stopped: this.stopped, lost: this.lost, left: Math.ceil(this.left) };
+    return { active: this.active, visible: this.group.visible, clean: this.clean, spills: this.spills, lean: Math.round(this.lean * 100) / 100, timeLeft: Math.max(0, Math.round(this.timeLeft)) };
   }
 
   dispose() {
     this.disposed = true;
     this.active = false;
-    if (this.ped) { this.liveGroup.remove(this.ped.object); this.ped = null; }
-    this.crates?.dispose();
-    this.ring?.remove();
+    if (this.car && this.game.player.vehicle !== this.car && !this.car.destroyed) { try { this.game.removeVehicle(this.car); } catch { /* already gone */ } }
+    this.car = null;
     this.game.gfx.scene.remove(this.group);
-    for (const g of this.ownGeos) g.dispose();
-    this.hullMat.dispose();
+    this.frontGeo?.dispose();
+    this.loadGeo?.dispose();
+    this.lampGeo?.dispose();
+    this.lampMat?.dispose();
+    this.ring?.remove();
     this.hud?.remove(); this.hud = null;
     delete (this.game as any).crownNorthCartTip;
   }

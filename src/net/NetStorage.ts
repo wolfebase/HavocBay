@@ -23,6 +23,11 @@ import type { Game, System } from '../core/Game';
 
 export const NET_PREFIX = 'mp:';
 const NET_SCOPED_PREFIX = 'hb.net.';
+let activePrefix = NET_PREFIX;
+/** Keep account-specific local progress separate on a shared browser. Scope is a public random label. */
+export function setNetScope(scope: string): void {
+  activePrefix = /^[a-f0-9]{24}$/.test(scope) ? NET_PREFIX + '@' + scope + ':' : NET_PREFIX;
+}
 
 /** Match pickNetMode, including the production default at the bare site URL. */
 export function isOnlineQuery(): boolean {
@@ -56,12 +61,12 @@ export function shouldPrefix(key: string): boolean {
 
 /** Logical key as game code sees it -> physical key on disk. */
 export function toPhysicalKey(key: string): string {
-  return shouldPrefix(key) ? NET_PREFIX + key : key;
+  return shouldPrefix(key) ? activePrefix + key : key;
 }
 
 /** Physical key from storage -> logical key game code expects. */
 export function toLogicalKey(key: string): string {
-  return key.startsWith(NET_PREFIX) ? key.slice(NET_PREFIX.length) : key;
+  return key.startsWith(activePrefix) ? key.slice(activePrefix.length) : key;
 }
 
 interface StorageCounts { reads: number; writes: number; removes: number; keyScans: number; }

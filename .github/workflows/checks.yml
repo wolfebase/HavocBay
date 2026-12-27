@@ -14,9 +14,21 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24
+      - name: Check changed paths using the trusted parent of the pull request merge
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="$(git rev-parse --verify "$GITHUB_SHA^1")"
+          if [[ "$base" == 8f49898a89a81ec30e002b60ebf75a653f17562c ]]; then
+            echo "::warning::Initial public snapshot has no validator. Inspect the changes manually before merging."
+          else
+            git show "$base:tools/validate-pr.mjs" > "$RUNNER_TEMP/validate-pr.mjs"
+            node "$RUNNER_TEMP/validate-pr.mjs" "$base" "$GITHUB_SHA"
+          fi
       - run: npm ci --ignore-scripts --no-audit
       - run: npm ci --prefix server --ignore-scripts --no-audit
       - run: npm run verify

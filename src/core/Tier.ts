@@ -7,27 +7,8 @@
 import type { Game, System } from './Game';
 import { applyAssetDiet } from '../render/AssetDiet';
 
-export type TierName = 'full' | 'mobile';
-
-const Q = (() => { try { return new URLSearchParams(location.search); } catch { return new URLSearchParams(); } })();
-const coarse = (() => { try { return matchMedia('(pointer: coarse)').matches; } catch { return false; } })();
-
-/** A real touch device (or `?touch=1` to emulate one on desktop). */
-export const IS_TOUCH: boolean = Q.get('touch') === '1' || (Q.get('touch') !== '0' && typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0 && coarse);
-
-const DEVICE_MEMORY: number | undefined = (navigator as any).deviceMemory;
-
-function decide(): TierName {
-  const t = Q.get('tier');
-  if (t === 'mobile' || t === 'full') return t;
-  if (Q.has('auto')) return 'full'; // the live stream is always the full game
-  if (IS_TOUCH) return 'mobile';
-  if (typeof DEVICE_MEMORY === 'number' && DEVICE_MEMORY <= 4) return 'mobile';
-  return 'full';
-}
-
-export const TIER: TierName = decide();
-export const IS_MOBILE = TIER === 'mobile';
+import { IS_MOBILE, IS_TOUCH, TIER, DEVICE_MEMORY, Q } from './TierMode';
+export { IS_MOBILE, IS_TOUCH, TIER, type TierName } from './TierMode';
 
 /**
  * Systems registered through Game.addSystem that a phone still builds. Everything else (the world set-pieces, heists,

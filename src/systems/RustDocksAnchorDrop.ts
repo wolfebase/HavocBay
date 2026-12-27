@@ -32,6 +32,7 @@ function bellSound(game: Game, x: number, y: number, z: number, vol: number) {
 export class RustDocksAnchorDrop implements System {
   static anchor = { x: CX, z: CZ, r: 45 };
   private group = new THREE.Group();
+  private liveGroup = new THREE.Group();
   private disposed = false;
   private running = false;
   private left = 0;
@@ -59,24 +60,18 @@ export class RustDocksAnchorDrop implements System {
   constructor(private game: Game) {
     (game as any).rustDocksAnchorDrop = this;
     this.group.name = 'rust-docks-anchor-drop';
+    this.liveGroup.name = 'rust-docks-anchor-drop-live';
+    this.liveGroup.visible = false;
+    this.group.add(this.liveGroup);
     game.gfx.scene.add(this.group);
     this.build();
-    this.ring = inst.add('ring', { x: FRONT_X + 2, y: 0.06, z: CZ, scale: 2.6, color: 0x2fd8c8, owner: this.group });
-    props.add(this.group, 'neon', { x: -638.5, y: 4.7, z: CZ, rotY: -Math.PI / 2, text: 'TIDE', color: 0x2fd8c8 });
-    props.add(this.group, 'lamp', { x: -631, z: 173.5 });
-    props.add(this.group, 'floodlight', { x: -631, z: 186.5, rotY: Math.PI / 2 });
-    props.add(this.group, 'cones', { x: -634, z: 173.8, rotY: Math.PI / 2, color: 0xd8622a });
-    props.add(this.group, 'crates', { x: -628.5, z: 187.5, rotY: -0.4 });
-    props.add(this.group, 'barrier', { x: -633, z: 187, rotY: Math.PI / 2, color: 0x2fd8c8 });
-    this.car = game.spawnVehicle('sedan', new THREE.Vector3(-649.5, 0.9, 188), Math.PI, 0x3a6a78);
-    this.car.input.handbrake = true;
-    const m = new CharacterModel(MODELS.man);
-    m.applyLook(randomLook('worker', false, () => 0.31));
-    m.object.position.set(-635.5, 0, 176.5);
-    m.object.rotation.y = -Math.PI / 2 + 0.3;
-    m.whenReady.then(() => m.play('idle', 0)).catch(() => {});
-    this.group.add(m.object);
-    this.ped = m;
+    this.ring = inst.add('ring', { x: CX, y: 0.06, z: CZ, scale: 2.6, color: 0x2fd8c8, owner: this.group });
+    props.add(this.group, 'neon', { x: CX, y: 4.7, z: CZ, rotY: -Math.PI / 2, text: 'ANCHOR', color: 0x2fd8c8 });
+    props.add(this.liveGroup, 'lamp', { x: -631, z: 173.5 });
+    props.add(this.liveGroup, 'floodlight', { x: -631, z: 186.5, rotY: Math.PI / 2 });
+    props.add(this.liveGroup, 'cones', { x: -634, z: 173.8, rotY: Math.PI / 2, color: 0xd8622a });
+    props.add(this.liveGroup, 'crates', { x: -628.5, z: 187.5, rotY: -0.4 });
+    props.add(this.liveGroup, 'barrier', { x: -633, z: 187, rotY: Math.PI / 2, color: 0x2fd8c8 });
     this.hud = document.createElement('div');
     this.hud.style.cssText = 'font:700 18px Rajdhani,sans-serif;color:#ffd98a;text-shadow:0 2px 4px #000;pointer-events:none;text-align:center';
     this.hud.style.display = 'none';
@@ -113,7 +108,7 @@ export class RustDocksAnchorDrop implements System {
       const mesh = new THREE.Mesh(geo, mats.std({ vertexColors: true, roughness: 0.75, metalness: 0.35 }));
       mesh.castShadow = false; mesh.receiveShadow = true;
       mesh.matrixAutoUpdate = false; mesh.updateMatrix();
-      this.group.add(mesh);
+      this.liveGroup.add(mesh);
     }
     const bp: THREE.BufferGeometry[] = [];
     part(bp, 0x8a6a30, new THREE.CylinderGeometry(0.09, 0.09, 0.5, 8), 0, -0.25, 0);
@@ -129,7 +124,7 @@ export class RustDocksAnchorDrop implements System {
       const bell = new THREE.Mesh(bgeo, this.rustMat);
       bell.castShadow = false;
       this.bellPivot.add(bell);
-      this.group.add(this.bellPivot);
+      this.liveGroup.add(this.bellPivot);
     }
     const hp: THREE.BufferGeometry[] = [];
     part(hp, 0x7a4a2a, new THREE.BoxGeometry(0.22, 1.0, 0.22), 0, -0.5, 0);
@@ -142,23 +137,46 @@ export class RustDocksAnchorDrop implements System {
       this.hookGeo = hgeo;
       this.hook = new THREE.Mesh(hgeo, this.rustMat);
       this.hook.castShadow = false;
-      this.group.add(this.hook);
+      this.liveGroup.add(this.hook);
     }
     this.chain = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1, 6), mats.std({ color: 0x3a3e44, roughness: 0.45, metalness: 0.85 }));
     this.chain.castShadow = false; this.chain.visible = false;
-    this.group.add(this.chain);
+    this.liveGroup.add(this.chain);
     this.lampMat = mats.unique({ color: 0x332211, emissive: 0xffb84d, emissiveIntensity: 0.4, roughness: 0.4, metalness: 0.3 });
     const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.35, 0.35), this.lampMat);
     lamp.position.set(-636.5, 3.4, CZ);
     lamp.castShadow = false;
-    this.group.add(lamp);
+    this.liveGroup.add(lamp);
   }
 
   start() { this.startRun(); }
   stop() { this.endRun(); }
 
+  private ensureLiveCrew() {
+    if (!this.car || this.car.destroyed) {
+      this.car = this.game.spawnVehicle('sedan', new THREE.Vector3(-649.5, 0.9, 188), Math.PI, 0x3a6a78);
+      this.car.input.handbrake = true;
+    }
+    if (!this.ped) {
+      const m = new CharacterModel(MODELS.man);
+      m.applyLook(randomLook('worker', false, () => 0.31));
+      m.object.position.set(-635.5, 0, 176.5);
+      m.object.rotation.y = -Math.PI / 2 + 0.3;
+      m.whenReady.then(() => m.play('idle', 0)).catch(() => {});
+      this.liveGroup.add(m.object);
+      this.ped = m;
+    }
+  }
+
+  private removeCar() {
+    if (this.car && !this.car.destroyed && this.game.player.vehicle !== this.car) this.game.removeVehicle(this.car);
+    this.car = null;
+  }
+
   private startRun() {
     if (this.disposed || this.running) return;
+    this.liveGroup.visible = true;
+    this.ensureLiveCrew();
     this.running = true; this.left = RUN_TIME; this.drops = 0; this.dropCd = 0; this.dropAnim = -1;
     this.game.hud.toast('TIDE BELL DROP', 'Drop the hook only while the bell tolls');
     bellSound(this.game, FRONT_X, 5, CZ, 0.5);
@@ -167,7 +185,10 @@ export class RustDocksAnchorDrop implements System {
   private endRun() {
     if (!this.running) return;
     this.running = false; this.dropAnim = -1;
-    this.hook.position.set(HOOK_X, TOP_Y, CZ); this.chain.visible = false;
+    this.liveGroup.visible = false;
+    this.removeCar();
+    if (this.hook) this.hook.position.set(HOOK_X, TOP_Y, CZ);
+    if (this.chain) this.chain.visible = false;
     this.setHud('');
   }
 
@@ -206,16 +227,21 @@ export class RustDocksAnchorDrop implements System {
     const near = dx * dx + dz * dz < 300 * 300;
     this.group.visible = near;
     if (!near) return;
-    this.tolling = (this.game.time % TOLL_CYCLE) < TOLL_ON;
-    this.bellAmp += ((this.tolling ? 1 : 0) - this.bellAmp) * Math.min(1, d * 6);
-    if (this.bellPivot) this.bellPivot.rotation.z = Math.sin(this.game.time * 9.5) * 0.32 * this.bellAmp;
-    if (this.lampMat) this.lampMat.emissiveIntensity = this.tolling ? 2.4 + Math.sin(this.game.time * 9.5) * 0.8 : 0.3;
-    if (this.tolling) {
-      this.bellSndT -= d;
-      if (this.bellSndT <= 0) { this.bellSndT = 0.55; bellSound(this.game, FRONT_X, 5, CZ, 0.28); }
+    this.tolling = this.running && (this.game.time % TOLL_CYCLE) < TOLL_ON;
+    if (this.running) {
+      this.bellAmp += ((this.tolling ? 1 : 0) - this.bellAmp) * Math.min(1, d * 6);
+      if (this.bellPivot) this.bellPivot.rotation.z = Math.sin(this.game.time * 9.5) * 0.32 * this.bellAmp;
+      if (this.lampMat) this.lampMat.emissiveIntensity = this.tolling ? 2.4 + Math.sin(this.game.time * 9.5) * 0.8 : 0.3;
+      if (this.tolling) {
+        this.bellSndT -= d;
+        if (this.bellSndT <= 0) { this.bellSndT = 0.55; bellSound(this.game, FRONT_X, 5, CZ, 0.28); }
+      }
+      this.ring.setColor(this.tolling ? 0xffd23f : 0x2fd8c8);
+      this.ring.set(CX, 0.06, CZ, this.tolling ? 2.6 + Math.sin(this.game.time * 9.5) * 0.3 : 2.6);
+    } else {
+      this.bellAmp = 0;
+      if (this.lampMat) this.lampMat.emissiveIntensity = 0.3;
     }
-    this.ring.setColor(this.tolling ? 0xffd23f : 0x2fd8c8);
-    this.ring.set(FRONT_X + 2, 0.06, CZ, this.tolling ? 2.6 + Math.sin(this.game.time * 9.5) * 0.3 : 2.6);
     const p = this.game.player.position;
     const nearFront = !this.game.player.vehicle && !this.game.dead && (p.x - FRONT_X) ** 2 + (p.z - CZ) ** 2 < 49;
     if (this.running) {
@@ -258,7 +284,7 @@ export class RustDocksAnchorDrop implements System {
         this.chain.scale.set(1, len, 1);
       }
     }
-    if (this.ped && dx * dx + dz * dz < 120 * 120) {
+    if (this.running && this.ped && dx * dx + dz * dz < 120 * 120) {
       this.ped.object.rotation.y = -Math.PI / 2 + 0.3;
       try { this.ped.update(d); } catch { /* ped not ready */ }
     }
@@ -270,7 +296,7 @@ export class RustDocksAnchorDrop implements System {
     this.mergedGeo?.dispose(); this.bellGeo?.dispose(); this.hookGeo?.dispose();
     this.chain.geometry.dispose();
     this.lampMat?.dispose();
-    if (this.car && !this.car.destroyed && this.game.player.vehicle !== this.car) this.game.removeVehicle(this.car);
+    this.removeCar();
     this.ring?.remove();
     this.hud?.remove();
     delete (this.game as any).rustDocksAnchorDrop;

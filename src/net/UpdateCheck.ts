@@ -1,49 +1,50 @@
 /**
- * Live updates for players. The release train redeploys every ~20 min; players pick the new build up without friction.
+ * Live release notices for players. Version checks never interrupt a game.
  * Active only online (net mode 'ws') in a build that knows its own id (VITE_HB_BUILD; dev / ad-hoc builds = 'dev' =
  * never prompts). The server build comes from every `welcome` (so the reconnect after a deploy-restart knows at once)
  * and from GET <apiBase>/api/version every 4 min, on visibilitychange -> visible and on pageshow.
- * When they differ a small non-blocking pill "Update ready — tap to reload" shows top-centre (tap = reload now).
- * Auto-reload only at a SAFE moment: join card up, pause sheet open, ~1 s into the death card, or after the pill has
- * been up 10 min while the player is on foot, not wanted and not fighting. Never while a text input is focused.
- * Before any reload it checks the server answers (/api/version) and writes localStorage `hb.net.resume`
- * { x, y, z, yaw, camYaw, at, inCar }; SharedSpawn puts the player back there on foot (token + name persist already).
- * Loop guard: the same target build is auto-reloaded to at most once per 10 min (a cached old shell shows the pill only).
- * Placement: touch = top-centre BELOW the touch pill row (safe-top + 58 px, the #hb-tc slot, which moves down 52 px
- * while the pill shows); desktop = top-centre at safe-top + 8 px (#hb-tc also moves down).
- * DOM: `button#hb-update.hb-update-pill` (+ `.is-busy` while reloading), style `#hb-update-style`, body class `hb-update-on`.
+ * A player can choose Update now or ask again in 10 minutes. Check both version and shell before
+ * navigating, then record a safe checkpoint through LastPlace. Desktop and phone use an explicit tap.
+ * The top-centre slot tracks HUD safe areas, including add-to-home-screen notices.
  */
 import type { Game, System } from '../core/Game';
 import { apiBase } from './WsTransport';
+import { readLastPlace, saveLastPlace } from './LastPlace';
 import { IS_MOBILE, IS_TOUCH } from '../core/Tier';
 
-/** Phones: NO auto-reload, ever (WebKit keeps most of the old page's memory after a same-tab reload: +1 GB web / +1.3 GB
- *  GPU per reload in SAFARI QA's runs). The pill stays until tapped; the tap navigates with location.replace to a fresh
- *  URL (cache-bust `hbv=<build>`) instead of location.reload(). Desktop/stream behaviour is unchanged. */
-const PHONE_NO_AUTO = IS_TOUCH || IS_MOBILE;
-
+// Avoid Safari retaining another full same-URL page on reload. Keep query parameters and links.
+const REPLACE_URL = IS_TOUCH || IS_MOBILE;
 const POLL_MS = 4 * 60_000;
-const IDLE_RELOAD_MS = 10 * 60_000;
-const COMBAT_QUIET_MS = 30_000;
-const DEATH_DELAY_MS = 1200;
+const REMIND_MS = 10 * 60_000;
+const LATER_KEY = 'hb.update.later';
 const LAST_KEY = 'hb.update.last';
 export const RESUME_KEY = 'hb.net.resume';
 
 export const OWN_BUILD: string = (import.meta.env.VITE_HB_BUILD as string | undefined) || 'dev';
 
-const CSS = `#hb-update{position:fixed;z-index:46;left:50%;top:calc(env(safe-area-inset-top,0px) + 8px);transform:translate(-50%,-160%);
-display:flex;align-items:center;gap:.55em;min-height:var(--hb-tap,44px);max-width:min(40vw,340px);box-sizing:border-box;padding:0 1.1em;
-border:0;border-radius:var(--hb-r-pill,999px);background:var(--hb-panel-strong,rgba(10,14,19,.86));box-shadow:inset 0 0 0 1px rgba(255,197,61,.6);
-color:var(--hb-text,#f4f6f8);font:700 var(--hb-fs-s,13px)/1.1 var(--hb-font,system-ui,sans-serif);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
-pointer-events:none;opacity:0;transition:transform .3s cubic-bezier(.2,.9,.3,1.1),opacity .2s;-webkit-tap-highlight-color:transparent;touch-action:manipulation;
-user-select:none;-webkit-user-select:none;cursor:pointer}
-#hb-update::before{content:"";flex:none;width:8px;height:8px;border-radius:50%;background:var(--hb-accent,#ffc53d)}
-#hb-update.on{transform:translate(-50%,0);opacity:1;pointer-events:auto}
-#hb-update:active{background:var(--hb-accent,#ffc53d);color:var(--hb-accent-ink,#1d1400)}
-#hb-update.is-busy{pointer-events:none}#hb-update.is-busy::before{animation:hb-upd-blink .6s steps(2) infinite}
-@keyframes hb-upd-blink{50%{opacity:.25}}
-body.hb-play-touch #hb-update{top:calc(env(safe-area-inset-top,0px) + 58px);max-width:min(60vw,340px)}
-body.hb-update-on.hb-play #hb-tc{top:calc(var(--hb-tc-top) + 52px)}`;
+const CSS = `#hb-update-group{position:fixed;z-index:46;left:50%;top:var(--hb-tc-top,calc(env(safe-area-inset-top,0px) + 8px));
+transform:translateX(-50%);display:flex;align-items:stretch;gap:2px;background:rgba(7,19,30,.96);color:#e1eff4;
+border-radius:25px;padding:2px;max-width:min(44vw,325px);box-shadow:0 4px 20px #00121d44,inset 0 0 0 1px #6fd6cb66}
+#hb-update-group[hidden]{display:none!important}
+#hb-update-group button{display:flex;align-items:center;justify-content:center;box-sizing:border-box;min-height:44px;
+min-width:44px;padding:0 13px;border:0;border-radius:23px;cursor:pointer;touch-action:manipulation;
+font:700 13px/1.12 var(--hb-font,system-ui,sans-serif);pointer-events:auto;user-select:none;-webkit-user-select:none;
+-webkit-tap-highlight-color:transparent;background:transparent;color:inherit}
+#hb-update-group button:focus-visible{outline:2px solid white;outline-offset:2px}
+#hb-update-group #hb-update{background:#71edd3;color:#042530;gap:7px}
+#hb-update-group #hb-update::before{content:"↻";font:700 21px/1 system-ui}
+#hb-update-group #hb-update.is-busy::before{animation:hb-upd-spin 1.2s linear infinite}
+#hb-update-group button:disabled{opacity:.68;cursor:wait}
+#hb-update-group button:hover:not(:disabled){box-shadow:inset 0 0 0 2px #efffff80}
+#hb-update-group button:active{filter:brightness(.86)}
+#hb-update-group #hb-update-later{font-size:12px}
+@keyframes hb-upd-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){#hb-update-group #hb-update.is-busy::before{animation:none}}
+body.hb-update-on.hb-play #hb-tc{top:calc(var(--hb-tc-top) + 56px)}
+@media(max-width:760px){#hb-update-group{max-width:calc(100vw - 18px - env(safe-area-inset-left,0px) - env(safe-area-inset-right,0px))}
+#hb-update-group button{font-size:12px;padding:0 10px}}
+@media(max-width:510px){#hb-update-group #hb-update::before{display:none}
+#hb-update-group button{padding:0 7px;font-size:11px}#hb-update-group #hb-update-later{font-size:11px}}`;
 
 function lsGet(k: string): string | null { try { return localStorage.getItem(k); } catch { return null; } }
 function lsSet(k: string, v: string): void { try { localStorage.setItem(k, v); } catch { /* private mode */ } }
@@ -52,19 +53,18 @@ export class UpdateCheck implements System {
   private readonly game: Game;
   private readonly active: boolean = false;
   private server = '';
-  private lastContact = 0;
   private pill: HTMLButtonElement | null = null;
   private pillOn = false;
-  private shownAt = 0; // first time the pill showed for the current server build (a socket blip does not restart the 10 min)
+  private bar: HTMLDivElement | null = null;
+  private later: HTMLButtonElement | null = null;
+  private remindAt = 0;
+  private readonly scope = lsGet('hb.net.scope');
+  private staleChunk = false;
   private lastPoll = 0;
   private polling = false;
   private tick = 0;
   private reloading = false;
   private reloadReason = '';
-  private lastCombat = -1e9;
-  private lastHp = 100;
-  private deadSince = 0;
-  private autoBlocked = false;
   private retryAt = 0;
 
   constructor(game: Game) {
@@ -77,21 +77,27 @@ export class UpdateCheck implements System {
     const wake = (): void => { if (document.visibilityState === 'visible' && performance.now() - this.lastPoll > 15_000) void this.poll(); };
     document.addEventListener('visibilitychange', wake);
     window.addEventListener('pageshow', wake);
-    try {
-      game.bus.on('shot', (e: any) => { if (e?.byPlayer) this.lastCombat = performance.now(); });
-      game.bus.on('wantedChanged', (e: any) => { if ((e?.level ?? 0) > 0) this.lastCombat = performance.now(); });
-    } catch { /* bus optional */ }
     // First poll from the first update(): polled here, the multi-second Game constructor ran past the abort timer.
     this.lastPoll = -POLL_MS;
   }
 
   private learn(id: string): void {
-    this.lastContact = performance.now();
-    if (!id || id === this.server) return;
+    if (!/^[a-zA-Z0-9._+-]{1,128}$/.test(id) || id === this.server) return;
     this.server = id;
-    this.shownAt = 0;
-    // A shell that is still old after reloading to this build (a cache in the way) gets the pill but no more auto-reloads.
-    try { const l = JSON.parse(lsGet(LAST_KEY) || 'null'); this.autoBlocked = !!l && l.to === id && Date.now() - l.at < 10 * 60_000; } catch { this.autoBlocked = false; }
+    this.remindAt = 0;
+    this.retryAt = 0;
+    if (id !== OWN_BUILD) this.staleChunk = false;
+    try {
+      const l = JSON.parse(lsGet(LATER_KEY) || 'null');
+      if (l && l.id === id && Number.isFinite(l.until)) this.remindAt = Math.min(l.until, Date.now() + REMIND_MS);
+    } catch { /* ignore malformed preferences */ }
+  }
+
+  /** A missing feature bundle should never force a player to leave the city. */
+  stale(): void {
+    if (!this.active) return;
+    this.staleChunk = true;
+    if (performance.now() - this.lastPoll > 15000) void this.poll();
   }
 
   private async fetchVersion(): Promise<string | null> {
@@ -101,102 +107,142 @@ export class UpdateCheck implements System {
       const r = await fetch(apiBase() + '/api/version', { cache: 'no-store', signal: ctl?.signal });
       if (!r.ok) return null;
       const j = await r.json();
-      return typeof j?.id === 'string' ? j.id : null;
+      return typeof j?.id === 'string' && /^[a-zA-Z0-9._+-]{1,128}$/.test(j.id) ? j.id : null;
     } catch { return null; } finally { clearTimeout(t); }
   }
 
   private async poll(): Promise<void> {
-    if (this.polling) return;
+    if (this.polling || this.reloading || document.hidden) return;
     this.polling = true;
     this.lastPoll = performance.now();
-    try { const id = await this.fetchVersion(); if (id) this.learn(id); } finally { this.polling = false; }
+    try { const id = await this.fetchVersion(); if (id && !this.reloading) this.learn(id); } finally { this.polling = false; }
   }
 
   /** True when the server runs a different, real build than this page. */
-  get mismatch(): boolean { return this.active && !!this.server && this.server !== 'dev' && this.server !== OWN_BUILD; }
+  get mismatch(): boolean { return this.active && (this.staleChunk || (!!this.server && this.server !== 'dev' && this.server !== OWN_BUILD)); }
 
   private buildPill(): HTMLButtonElement {
     const st = document.createElement('style');
     st.id = 'hb-update-style';
     st.textContent = CSS;
     document.head.appendChild(st);
+    const group = this.bar = document.createElement('div');
+    group.id = 'hb-update-group';
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', 'Game update');
     const b = document.createElement('button');
     b.id = 'hb-update';
     b.type = 'button';
     b.className = 'hb-update-pill';
     b.setAttribute('aria-live', 'polite');
     b.textContent = this.label();
+    b.title = 'Reload the game and resume at a safe location';
+    const later = this.later = document.createElement('button');
+    later.type = 'button';
+    later.id = 'hb-update-later';
+    later.textContent = 'Later · 10m';
+    later.setAttribute('aria-label', 'Remind me in ten minutes');
+    later.addEventListener('click', e => {
+      e.stopPropagation();
+      if (this.reloading) return;
+      this.remindAt = Date.now() + REMIND_MS;
+      lsSet(LATER_KEY, JSON.stringify({ id:this.server, until:this.remindAt }));
+      this.setPill(false);
+    });
     // Taps on the pill must not start the game, fire, or reach the touch pad underneath.
-    for (const ev of ['pointerdown', 'mousedown', 'touchstart'] as const) b.addEventListener(ev, (e) => e.stopPropagation(), { passive: true });
+    for (const ev of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'touchstart', 'touchend'] as const) group.addEventListener(ev, (e) => e.stopPropagation(), { passive: true });
     b.addEventListener('click', (e) => { e.stopPropagation(); void this.reloadNow('tap'); });
-    document.body.appendChild(b);
+    group.append(b, later);
+    document.body.appendChild(group);
     return b;
   }
 
-  private label(): string { return document.body.classList.contains('hb-play-desk') ? 'Update ready — click to reload' : 'Update ready — tap to reload'; }
+  private label(): string {
+    if (this.retryAt > performance.now()) return 'Retry soon';
+    if (this.retryAt) return 'Retry update';
+    return this.staleChunk && this.server === OWN_BUILD ? 'Reload city' : 'Update now';
+  }
 
   private setPill(on: boolean): void {
     if (on === this.pillOn) return;
     this.pillOn = on;
     if (on && !this.pill) this.pill = this.buildPill();
     if (!this.pill) return;
-    if (on) { if (!this.shownAt) this.shownAt = performance.now(); void this.pill.offsetWidth; }
+    if (this.bar) this.bar.hidden = !on;
     this.pill.classList.toggle('on', on);
     document.body.classList.toggle('hb-update-on', on);
   }
 
   private inputFocused(): boolean {
     const a = document.activeElement as HTMLElement | null;
-    if (a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.isContentEditable)) return true;
+    if (a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT' || a.isContentEditable)) return true;
     return !!(this.game as any).chat?.isOpen;
   }
 
-  /** The reason this is a safe moment to reload, or '' when it is not. */
-  private safeMoment(now: number): string {
-    if (this.inputFocused()) return '';
+  /** Never cover chat, authentication or a timed escape with an invitation to leave. */
+  private available(): boolean {
     const g = this.game as any;
-    if (g.joinScreen?.pending) return 'join';
-    if (g.hud?.sheet?.isOpen || g.pauseMenu?.isOpen) return 'pause';
-    if (g.dead) return this.deadSince && now - this.deadSince >= DEATH_DELAY_MS ? 'death' : '';
-    if (this.pillOn && this.shownAt && now - this.shownAt >= IDLE_RELOAD_MS && !g.player?.vehicle && (g.wanted?.level ?? 0) === 0
-      && now - this.lastCombat > COMBAT_QUIET_MS && !g.phone?.open) return 'idle';
-    return '';
+    return !document.hidden && !this.inputFocused() && g.started && !g.joinScreen?.pending &&
+      !g.dead && !g.player?.frozen && !g.flying && !g.missions?.run && !(g.wanted?.level > 0) && !g.phone?.open;
   }
 
-  /** localStorage hb.net.resume for SharedSpawn on the next page. */
+  /** Share the normal checkpoint safety tests; never carry a chase, rooftops or a mission across builds. */
   saveResume(): void {
+    if (!this.available() || this.scope !== lsGet('hb.net.scope')) return;
     const g = this.game as any;
-    const p = g.player;
-    if (!p || g.joinScreen?.pending || !g.started) return;
-    const v = p.vehicle;
-    const pos = v ? v.position : p.position;
-    if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.z)) return;
-    const yaw = v ? Number(v.yaw) || 0 : Number(p.facing) || 0;
-    lsSet(RESUME_KEY, JSON.stringify({ x: +pos.x.toFixed(2), y: +pos.y.toFixed(2), z: +pos.z.toFixed(2), yaw: +yaw.toFixed(3), camYaw: +(Number(g.camYaw) || 0).toFixed(3), at: Date.now(), inCar: !!v }));
+    try { localStorage.removeItem(RESUME_KEY); } catch { return; }
+    if (!g.net?.online || !g.player) return;
+    const before = Date.now();
+    try {
+      saveLastPlace(this.game);
+      const point = readLastPlace(this.game);
+      if (point && point.at >= before) lsSet(RESUME_KEY, JSON.stringify(point));
+    } catch { /* normal returning-player card if storage is unavailable */ }
   }
 
-  /** Reload now (pill tap or a safe moment), only when the server answers; keeps name, token and position. */
-  async reloadNow(reason: string): Promise<boolean> {
-    if (this.reloading || this.inputFocused()) return false;
-    this.reloading = true;
-    this.pill?.classList.add('is-busy');
-    if (this.pill) this.pill.textContent = 'Updating…';
-    const id = await this.fetchVersion();
-    if (!id || this.inputFocused()) {
-      // Server not answering (mid-restart) or the player started typing: try again later.
-      this.reloading = false;
-      this.retryAt = performance.now() + 15_000;
-      if (this.pill) { this.pill.classList.remove('is-busy'); this.pill.textContent = this.label(); }
-      return false;
+  private busy(value: boolean): void {
+    this.reloading = value;
+    if (this.pill) {
+      this.pill.classList.toggle('is-busy', value);
+      this.pill.disabled = value;
+      this.pill.textContent = value ? 'Checking…' : this.label();
     }
-    this.learn(id);
-    this.reloadReason = reason;
-    this.saveResume();
-    lsSet(LAST_KEY, JSON.stringify({ from: OWN_BUILD, to: id, at: Date.now(), reason }));
+    if (this.later) this.later.disabled = value;
+  }
+
+  /** Only the visible primary button can request navigation. Recheck state after each network wait. */
+  async reloadNow(reason: string): Promise<boolean> {
+    if (reason !== 'tap' || !this.pillOn || this.reloading || !this.available() || performance.now() < this.retryAt) return false;
+    this.busy(true);
+    const ctrl = new AbortController(), timeout = setTimeout(() => ctrl.abort(), 8000);
+    let leaving = false;
     try {
-      if (PHONE_NO_AUTO) { const u = new URL(location.href); u.searchParams.set('hbv', id); location.replace(u.href); } else location.reload();
-    } catch { /* navigation blocked */ }
-    return true;
+      const [id, shell] = await Promise.all([
+        this.fetchVersion(),
+        fetch(location.origin + '/', { method:'HEAD', cache:'no-store', signal:ctrl.signal }),
+      ]);
+      if (!id || !shell.ok || !(shell.headers.get('content-type') || '').includes('text/html')) throw Error('waiting');
+      this.learn(id);
+      if (!this.mismatch || !this.available() || this.scope !== lsGet('hb.net.scope')) { this.setPill(false); return false; }
+      this.saveResume();
+      lsSet(LAST_KEY, JSON.stringify({ from:OWN_BUILD, to:id, at:Date.now(), reason }));
+      this.reloadReason = reason;
+      if (this.pill) this.pill.textContent = 'Updating…';
+      if (REPLACE_URL) {
+        const u = new URL(location.href);
+        u.searchParams.set('hbv', id);
+        location.replace(u.href);
+      } else location.reload();
+      leaving = true;
+      return true;
+    } catch {
+      this.retryAt = performance.now() + 15000;
+      this.reloadReason = '';
+      return false;
+    } finally {
+      clearTimeout(timeout);
+      if (!leaving) this.busy(false);
+    }
   }
 
   update(): void {
@@ -204,22 +250,16 @@ export class UpdateCheck implements System {
     const now = performance.now();
     if (++this.tick % 15 !== 0) return; // ~4 Hz at 60 fps; nothing here is urgent
     if (now - this.lastPoll > POLL_MS) void this.poll();
-    const g = this.game as any;
-    const hp = Number(g.player?.health ?? 100);
-    if (hp < this.lastHp - 0.5) this.lastCombat = now;
-    this.lastHp = hp;
-    if (g.dead) { if (!this.deadSince) this.deadSince = now; } else this.deadSince = 0;
-    const open = (g.wsTransport?.debug?.().state ?? 'open') === 'open';
-    const want = this.mismatch && open && !g.joinScreen?.pending;
+    const want = this.mismatch && Date.now() >= this.remindAt && this.available();
     this.setPill(want);
-    if (!this.mismatch || this.autoBlocked || PHONE_NO_AUTO) return; // phones: only a tap reloads
-    if (!open && now - this.lastContact > 60_000) return; // server gone: a reload would land on an error page
-    if (now < this.retryAt) return;
-    const why = this.safeMoment(now);
-    if (why) void this.reloadNow(why);
+    if (want && this.pill) {
+      const label = this.label();
+      if (this.pill.textContent !== label) this.pill.textContent = label;
+      if (this.pill.disabled !== (now < this.retryAt)) this.pill.disabled = now < this.retryAt;
+    }
   }
 
-  debug(): { active: boolean; visible: boolean; own: string; server: string; pillShown: boolean; reloadReason: string } {
-    return { active: this.active, visible: this.pillOn, own: OWN_BUILD, server: this.server, pillShown: this.pillOn, reloadReason: this.reloadReason };
+  debug(): { active: boolean; visible: boolean; own: string; server: string; pillShown: boolean; remindAt: number; reloadReason: string } {
+    return { active: this.active, visible: this.pillOn, own: OWN_BUILD, server: this.server, pillShown: this.pillOn, remindAt: this.remindAt, reloadReason: this.reloadReason };
   }
 }

@@ -1,0 +1,76 @@
+/* The lobby paints independently of style.css, the simulation and all WebGL assets. */
+html,body { margin:0; height:100%; overflow:hidden; background:#061324 }
+#hb-boot, #hb-join { --foam:#72f0d0; --sun:#ff986e; --paper:#fff6e1 }
+#hb-boot {
+  position:fixed; inset:0; z-index:990; display:flex; flex-direction:column; justify-content:center;
+  align-items:center; gap:20px; background:#061324; color:#fff; font:600 15px system-ui,sans-serif;
+}
+#hb-boot.hb-wait { visibility:hidden }
+.hb-horizon, #hb-join .hb-join-card::before {
+  display:block; width:min(90vw,900px); aspect-ratio:3.5; border-radius:14px;
+  background:#142444 url('./bay.svg') center/cover no-repeat;
+}
+#hb-boot progress { height:7px; width:min(70vw,440px); accent-color:var(--foam) }
+body #hb-join {
+  background:radial-gradient(ellipse at 16% 24%,#1c476467,transparent 55%),
+    radial-gradient(ellipse at 100% 75%,#e569521f,transparent 55%),#051224ed;
+  font-family:system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
+  color:var(--paper); scrollbar-color:#37596a #102238; overscroll-behavior:contain;
+}
+#hb-join .hb-join-card {
+  --pad-h:clamp(16px,4vw,28px); width:min(500px,100%); padding:0 var(--pad-h) 12px;
+  border-radius:21px; border:1px solid #90bde638; background:#0b1c31; box-shadow:0 32px 100px #0006;
+}
+#hb-join .hb-join-card::before {
+  content:''; width:calc(100% + 2 * var(--pad-h)); margin:0 calc(-1 * var(--pad-h)) 12px;
+  border-radius:20px 20px 0 0; grid-column:1/-1;
+}
+#hb-join .hb-join-header {
+  display:flex; align-items:center; justify-content:space-between; min-height:44px; gap:10px;
+  grid-column:1/-1;
+}
+#hb-join .hb-join-title { font:800 13px/1.2 system-ui,sans-serif; letter-spacing:.11em; white-space:nowrap }
+#hb-join .hb-join-title b { color:var(--foam); font-weight:750 }
+#hb-join .hb-join-sub, #hb-join .hb-join-legal, #hb-join .hb-join-hint, #hb-join .hb-join-link { color:#becfe0 }
+#hb-join .hb-join-sub { margin:0 0 18px; font-size:14px }
+#hb-join .hb-join-field { font-weight:700; font-size:12px; color:#c3d1e0; margin-bottom:7px }
+#hb-join .hb-join-input {
+  font:600 18px system-ui,sans-serif; user-select:text; -webkit-user-select:text;
+  color:var(--paper); border-color:#4a637c; background:#061324;
+}
+#hb-join .hb-join-input:focus { border-color:var(--foam); box-shadow:0 0 0 3px #72f0d01a }
+#hb-join .hb-join-input.bad { border-color:#ff8a7f }
+#hb-join .hb-join-hint { margin-bottom:0 }
+#hb-join .hb-join-check { font-size:15px; line-height:1.4 }
+#hb-join .hb-join-check input, #hb-join .hb-join-opt input { accent-color:var(--foam) }
+#hb-join .hb-join-legal { line-height:1.5; margin:0 0 14px }
+#hb-join .hb-join-who { max-height:min(24vh,196px); overflow-y:auto; scrollbar-width:thin }
+#hb-join .hb-join-who h4 { color:#adc2d7; font-size:12px }
+#hb-join .hb-join-link { font:600 14px system-ui,sans-serif }
+#hb-join .hb-join-btn { font:800 18px system-ui,sans-serif; background:var(--sun); color:#081425; letter-spacing:.05em }
+#hb-join .hb-join-btn:disabled { opacity:.58; cursor:default }
+#hb-join a { color:var(--foam) }
+#hb-join :is(button,a,input):focus-visible { outline:2px solid #fff; outline-offset:3px }
+.hb-step { color:#b6cada; text-align:center; font-size:13px; line-height:1.4 }
+#hb-join .hb-step { margin:12px auto 0 }
+.hb-step::before {
+  content:''; display:inline-block; width:8px; height:8px; border-radius:50%; vertical-align:1px;
+  background:var(--foam); margin-right:9px; animation:hb-pulse 1.25s ease-in-out infinite alternate;
+}
+.hb-step[data-step="5"]::before { animation:none }
+@keyframes hb-pulse { to { opacity:.24 } }
+@media (prefers-reduced-motion: reduce) { .hb-step::before { animation:none } }
+@media (max-height:700px) {
+  #hb-join .hb-join-card::before { display:none }
+  #hb-join .hb-join-card { padding-top:10px }
+  #hb-join .hb-join-title { font-size:16px }
+}
+@media (max-height:500px) and (min-width:620px) {
+  #hb-join .hb-join-card { width:min(790px,100%); column-gap:22px; padding:9px 20px 4px }
+  #hb-join .hb-join-header { margin-bottom:4px }
+  #hb-join .hb-join-sub { display:none }
+  #hb-join .hb-join-who { max-height:107px }
+  #hb-join .hb-join-legal { margin-bottom:4px }
+  #hb-join .hb-join-links { margin-top:0 }
+  #hb-join .hb-step { margin-top:6px }
+}

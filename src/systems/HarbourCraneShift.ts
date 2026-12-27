@@ -4,8 +4,9 @@
  * crate swings on its cable and only hangs level in short windows.
  * One offer starts a 120-second shift (PAY.petty). Hold 1 s at the rack to
  * settle a crate: on level it pays PAY.petty, swinging costs 10 s.
- * Six settles bank PAY.job. At rest only the SHIFT neon + one 2.5 m ring
- * at (-517, 130); the crane, rack, crate and dressing appear only mid-shift.
+ * Six settles bank PAY.job. At rest only the SHIFT neon + one ring
+ * (1.5 m radius, 3 m across) at (-517, 130); the crane, rack, crate and
+ * dressing appear only mid-shift, and are hidden again when it ends.
  */
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -68,7 +69,7 @@ export class HarbourCraneShift implements System {
     game.gfx.scene.add(this.group);
     props.add(this.front, 'neon', { x: CX, y: 4.2, z: CZ + 1.2, text: 'SHIFT', color: 0xffb340 });
     this.build();
-    this.ring = inst.add('ring', { x: CX, y: 0.06, z: CZ, scale: 2.5, color: 0xffb340, owner: this.front });
+    this.ring = inst.add('ring', { x: CX, y: 0.06, z: CZ, scale: 1.5, color: 0xffb340, owner: this.front });
     this.hud = document.createElement('div');
     this.hud.style.cssText = 'font:700 18px Rajdhani,sans-serif;color:#ffd98a;text-shadow:0 2px 4px #000;pointer-events:none;text-align:center';
     game.hud.region('bc').appendChild(this.hud);
@@ -200,7 +201,7 @@ export class HarbourCraneShift implements System {
     if (!this.active) return;
     this.active = false;
     this.run.visible = false;
-    this.ring.set(CX, 0.06, CZ, 2.5); this.ring.setColor(0xffb340);
+    this.ring.set(CX, 0.06, CZ, 1.5); this.ring.setColor(0xffb340);
     this.setHud('');
     if (ok) {
       this.shifts++;
@@ -248,7 +249,7 @@ export class HarbourCraneShift implements System {
     const p = this.game.player.position;
     const onFoot = !this.game.dead && !this.game.player.vehicle;
     if (!this.active) {
-      this.ring.set(CX, 0.06, CZ, 2.5); this.ring.setColor(0xffb340); this.ring.setVisible(true);
+      this.ring.set(CX, 0.06, CZ, 1.5); this.ring.setColor(0xffb340); this.ring.setVisible(true);
       this.blip.x = CX; this.blip.z = CZ; this.blip.color = '#ffb340'; this.blip.size = 8;
       this.game.frameBlips.push(this.blip);
       if (onFoot && Math.hypot(p.x - CX, p.z - CZ) < 5) {
@@ -264,7 +265,7 @@ export class HarbourCraneShift implements System {
     this.timeLeft -= d;
     if (this.timeLeft <= 0) { this.endShift(false, 'Out of time - the shift ended'); return; }
     // ring tracks the load's ground projection
-    this.ring.set(CX + Math.sin(this.theta) * CABLE, 0.06, HZ, 2.5);
+    this.ring.set(CX + Math.sin(this.theta) * CABLE, 0.06, HZ, 1.5);
     this.ring.setVisible(true);
     this.blip.x = CX; this.blip.z = HZ; this.blip.color = level ? '#35e07a' : '#ffb340'; this.blip.size = 9;
     this.game.frameBlips.push(this.blip);

@@ -26,6 +26,7 @@ function tint(g: THREE.BufferGeometry, hex: number): THREE.BufferGeometry {
   return g;
 }
 function part(list: THREE.BufferGeometry[], g: THREE.BufferGeometry, hex: number, x: number, y: number, z: number, sx = 1, sy = 1, sz = 1, rx = 0, ry = 0, rz = 0): void {
+  g.deleteAttribute('uv'); // PropKit uses vertex colours alone.
   const gg = g.toNonIndexed();
   if (rx) gg.rotateX(rx); if (ry) gg.rotateY(ry); if (rz) gg.rotateZ(rz);
   gg.scale(sx, sy, sz); gg.translate(x, y, z);

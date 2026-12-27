@@ -1,7 +1,5 @@
-// HAVOC BAY ONLINE — structural flood control only (docs/MULTIPLAYER.md §11, S448).
-// Owner decision: NO chat moderation in v1. This module enforces rate limits, length
-// caps and character stripping, plus per-player block sets. The obscenity filter is
-// built but OFF unless CHAT_FILTER=1; chat logging is OFF unless LOG_CHAT=1.
+// HAVOC BAY ONLINE — per-connection flood control and text screening.
+// Moderation runs before fanout. Logging is a separate opt-in.
 // No DOM, no enums, no parameter properties (Node type-stripping runs this file).
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -12,7 +10,7 @@ import { RegExpMatcher, TextCensor, asteriskCensorStrategy, englishDataset, engl
 // Control characters, zero-width / bidi-override characters and the BOM never
 // reach other players: they hide text, spoof direction, or break nameplates.
 const STRIP_RE = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]/g;
-const NEWLINES_RE = /\n{4,}/g;
+const SPACING_RE = /\s+/gu;
 
 export const SAFETY = {
   CHAT_BURST: 4, // chat token bucket capacity
@@ -60,9 +58,9 @@ export class TokenBucket {
   }
 }
 
-/** Strips unsafe characters, collapses >3 consecutive newlines to 3, trims and caps. */
+/** Normalize compatibility forms, separate lines and strip invisible control characters before screening. */
 export function sanitizeChatText(raw: string, max: number = LIMITS.CHAT_MAX): string {
-  return raw.replace(STRIP_RE, '').replace(NEWLINES_RE, '\n\n\n').trim().slice(0, max);
+  return raw.normalize('NFKC').replace(SPACING_RE, ' ').replace(STRIP_RE, '').replace(/\p{Cf}/gu, '').trim().slice(0, max);
 }
 
 /** NFKC (fullwidth letters become ASCII), strips control / zero-width / bidi characters, keeps only [A-Za-z0-9_ ] and
@@ -83,6 +81,9 @@ export type ChatVerdict = 'ok' | 'burst' | 'global' | 'dup';
 export class ConnSafety {
   private readonly chatBucket = new TokenBucket(SAFETY.CHAT_BURST, SAFETY.CHAT_REFILL_MS);
   private readonly emoteBucket = new TokenBucket(1, SAFETY.EMOTE_REFILL_MS);
+  readonly typing = new TokenBucket(1, 2000);
+  readonly report = new TokenBucket(2, 60000);
+  readonly block = new TokenBucket(5, 1000);
   private lastGlobalAt = 0;
   private readonly blockedSet = new Set<number>();
   private lastChatText = '';
@@ -153,15 +154,15 @@ export function pairAllowed(a: ConnSafety, aId: number, b: ConnSafety, bId: numb
   return !a.isBlocked(bId) && !b.isBlocked(aId);
 }
 
-// --- The later switch: obscenity filter, built but OFF unless CHAT_FILTER=1 ---
+// --- English profanity masking, independent of privacy and harassment rules ---
 let filterMatcher: RegExpMatcher | null = null;
 let filterCensor: TextCensor | null = null;
 
 export function filterEnabled(): boolean {
-  return process.env.CHAT_FILTER === '1';
+  return process.env.CHAT_FILTER !== '0';
 }
 
-/** Relays text untouched by default. With CHAT_FILTER=1, profane matches become ****. */
+/** Profane matches are masked. Fail closed if the matcher fails. */
 export function filterText(text: string): string {
   if (!filterEnabled()) return text;
   try {
@@ -170,11 +171,11 @@ export function filterText(text: string): string {
       filterCensor = new TextCensor();
       filterCensor.setStrategy(asteriskCensorStrategy());
     }
-    if (!filterMatcher || !filterCensor) return text;
+    if (!filterMatcher || !filterCensor) return '';
     const matches = filterMatcher.getAllMatches(text);
     return matches.length ? filterCensor.applyTo(text, matches) : text;
   } catch {
-    return text; // a broken filter must never take the room down
+    return '';
   }
 }
 

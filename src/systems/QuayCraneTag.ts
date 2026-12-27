@@ -13,6 +13,8 @@ import { props } from '../render/PropKit';
 // low for a window. Tag the rider while the load is low and close; a tag
 // on the high swing costs 10 seconds - step out and wait for the dip.
 // 5 tags, 3 minutes, PAY.petty per tag, PAY.gig for all five.
+// At rest: only a TAG sign + one ring (1.5 m radius, 3 m across) at (-517, 60);
+// the crane, hook, load, barge and dockers appear only while a round runs.
 const CX = -517, CZ = 60;
 const NEAR = 260;
 const RUN_S = 180, MISS_S = 10, TAG_R = 3.5, TAGS_NEEDED = 5;
@@ -276,6 +278,7 @@ export class QuayCraneTag implements System {
     this.hzAcc = 0;
     this.missCd = 0;
     this.tags = 0;
+    this.phase = 0; // swing restarts from the pivot, not mid-arc from a previous run
     this.hoistPhase = -Math.PI / 2; // hoist starts hauled up: wait for the first dip
     this.game.bus.emit('mission', { kind: 'start', id: 'quay-crane-tag', text: 'Quay Crane Tag: tag the rider when the load swings low' });
     this.game.hud.toast('QUAY CRANE TAG', `Tag the rider ${TAGS_NEEDED} times in ${RUN_S}s - wait for the low swing`);
@@ -309,7 +312,7 @@ export class QuayCraneTag implements System {
     if (!this.active) return;
     this.active = false;
     this.run.visible = false;
-      if (this.ring) this.ring.set(CX, 0.06, CZ, 1.5);
+    if (this.ring) { this.ring.set(CX, 0.06, CZ, 1.5); this.ring.setColor(0xffd23f); } // rest: TAG sign + ring at the anchor only
     this.setHud('');
     this.game.bus.emit('mission', { kind: win ? 'pass' : 'fail', id: 'quay-crane-tag' });
     if (win) this.game.hud.toast('GIG BANKED', `All ${TAGS_NEEDED} tagged - +${PAY.gig} dollars`);

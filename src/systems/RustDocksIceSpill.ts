@@ -58,7 +58,7 @@ export class RustDocksIceSpill implements System {
     this.group.add(this.liveGroup);
     game.gfx.scene.add(this.group);
 
-    props.add(this.group, 'neon', { x: CX, y: 4.2, z: 336.5, rotY: Math.PI, text: 'ICE', color: 0x7fd8ff });
+    props.add(this.group, 'neon', { x: CX, y: 4.2, z: CZ, rotY: Math.PI, text: 'SPILL', color: 0x7fd8ff });
     this.ring = inst.add('ring', { x: CX, y: 0.05, z: CZ, scale: 2.8, color: 0x7fd8ff, owner: this.group });
 
     const parts: THREE.BufferGeometry[] = [];

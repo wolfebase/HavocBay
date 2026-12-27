@@ -31,7 +31,9 @@ export function saveLastPlace(game: Game): void {
   const y = v ? pos.y - 0.9 : pos.y;
   const ok = !g.dead && !g.missions?.run && !(g.wanted?.level > 0) && !(p as any).frozen && openGround(game, pos.x, y, pos.z);
   if (!ok) return;
-  g.net.sendJson({ t: 'checkpoint', x: pos.x, z: pos.z, camYaw: g.camYaw });
+  let outfit;
+  try { outfit = JSON.parse(localStorage.getItem('havocbay-outfit-v1') || 'null'); } catch { /* storage disabled */ }
+  g.net.sendJson({ t: 'checkpoint', x: pos.x, z: pos.z, camYaw: g.camYaw, outfit });
   try {
     const r = (n: number) => +(Number(n) || 0).toFixed(2);
     localStorage.setItem(KEY, JSON.stringify({ x: r(pos.x), y: r(pos.y), z: r(pos.z), yaw: r(v ? v.yaw : p.facing), camYaw: r(g.camYaw), at: Date.now(), inCar: !!v }));

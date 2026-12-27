@@ -1,12 +1,13 @@
 /**
- * S3385 - Rust Docks: a siren chase tears down the quay road.
- * The chase is the clock: a stolen car and a cop car race north along the
- * x = -492 street on their own. Step onto the pavement at (-480, -152) and
- * hold to join only while the two cars are level - a level join pays
- * PAY.petty, joining while one car is ahead costs 10 s of chase. Six level
- * joins bank PAY.job and wave the stolen car on (heat). A chase auto-starts
- * every 5 real minutes and lasts 60-90 s; cars live on the street only,
- * the scene stands on the pavement, lanes stay free.
+ * S4389 - Rust Docks Chase Past (level rebuild).
+ * One offer at the pavement front (-480, -152) starts a 150 s run: a real
+ * stolen car and a real cop car race north on the x = -492 street, only
+ * while the run is live. Tap to step only while the cars are level - a
+ * level step pays PAY.petty; stepping while one car leads costs 10 s and
+ * raises heat. Six level steps bank PAY.job and end the run. At rest only
+ * the CHASE neon sign and one small ring show; the rest of the front
+ * (merged level rail, props, sliding marker, pulsing lamp) appears for
+ * the run. Lanes stay free: all dressing sits east of the kerb.
  */
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -16,16 +17,16 @@ import { inst, type InstHandle } from '../render/SharedInst';
 import { props } from '../render/PropKit';
 import { PAY } from './Bank';
 import { VEHICLE_SPECS, type Vehicle } from '../entities/Vehicle';
-import { CharacterModel, MODELS, randomLook } from '../entities/CharacterModel';
 
 const CX = -480, CZ = -152;
 const NEAR = 300;
 const STOLEN_X = -495.2, COP_X = -488.8;
-const START_Z = -280, COP_START_Z = -305, END_Z = 380;
+const START_Z = -280, COP_START_Z = -305, END_Z = 900;
 const LEVEL_TOL = 4.5;
-const JOIN_R = 4.5, JOIN_HOLD = 1, JOIN_CD = 2.5;
-const NEED_JOINS = 6;
-const FIRST_DELAY = 6, REPEAT_DELAY = 300;
+const STEP_R = 5, STEP_CD = 1.2;
+const NEED_STEPS = 6;
+const RUN_T = 150;
+const RAIL_X = CX - 2.5, RAIL_HALF = 7.5;
 
 function tint(geo: THREE.BufferGeometry, hex: number): THREE.BufferGeometry {
   const g = geo.toNonIndexed();
@@ -41,7 +42,12 @@ export class RustDocksChasePast implements System {
   static anchor = { x: CX, z: CZ, r: 40 };
 
   private group = new THREE.Group();
+  private runGroup = new THREE.Group();
   private railMesh: THREE.Mesh | null = null;
+  private lampMesh: THREE.Mesh | null = null;
+  private lampMat: THREE.MeshStandardMaterial | null = null;
+  private marker: InstHandle;
+  private markerLevel = false;
   private ring: InstHandle;
   private blip: Blip = { x: CX, z: CZ, color: '#2fd8c8', size: 10 };
   private hud: HTMLDivElement | null = null;
@@ -50,24 +56,24 @@ export class RustDocksChasePast implements System {
 
   private stolen: Vehicle | null = null;
   private cop: Vehicle | null = null;
-  private peds: CharacterModel[] = [];
 
   private live = false;
-  private chaseT = 0;
-  private chaseLeft = 0;
-  private nextChaseIn = FIRST_DELAY;
+  private runT = 0;
+  private runLeft = 0;
   private tickAcc = 0;
-  private joinCd = 0;
-  private levelJoins = 0;
-  private banked = false;
-  private boostT = 0;
+  private stepCd = 0;
+  private levelSteps = 0;
 
   constructor(private game: Game) {
     (game as any).rustDocksChasePast = this;
     this.group.name = 'rust-docks-chase-past';
+    this.runGroup.name = 'rust-docks-chase-past-run';
+    this.runGroup.visible = false;
+    this.group.add(this.runGroup);
     game.gfx.scene.add(this.group);
     this.build();
-    this.ring = inst.add('ring', { x: CX, y: 0.05, z: CZ, scale: 2.2, color: 0xffb23f, owner: this.group });
+    this.marker = inst.add('orb', { x: RAIL_X, y: 1.6, z: CZ, scale: 0.35, color: 0x2fd8c8, owner: this.runGroup, visible: false });
+    this.ring = inst.add('ring', { x: CX, y: 0.05, z: CZ, scale: 1.4, color: 0xffb23f, owner: this.group });
     this.hud = document.createElement('div');
     this.hud.style.cssText = 'font:700 18px Rajdhani,sans-serif;color:#ffd98a;text-shadow:0 2px 4px #000;pointer-events:none;text-align:center';
     game.hud.region('bc').appendChild(this.hud);
@@ -75,31 +81,30 @@ export class RustDocksChasePast implements System {
 
   private build() {
     props.add(this.group, 'neon', { x: CX, y: 3.4, z: CZ + 0.6, rotY: -Math.PI / 2, text: 'CHASE', color: 0x2fd8c8 });
-    props.add(this.group, 'lamp', { x: CX - 0.5, z: CZ, color: 0xffd98a });
-    props.add(this.group, 'floodlight', { x: CX - 0.5, z: CZ + 6.5, rotY: Math.PI / 2, color: 0x2fd8c8 });
+    props.add(this.runGroup, 'lamp', { x: CX - 0.5, z: CZ, color: 0xffd98a });
+    props.add(this.runGroup, 'floodlight', { x: CX - 0.5, z: CZ + 6.5, rotY: Math.PI / 2, color: 0x2fd8c8 });
+    props.add(this.runGroup, 'cones', { x: CX + 2.5, z: CZ - 2, rotY: Math.PI / 2, color: 0xff7722 });
+    props.add(this.runGroup, 'crates', { x: CX + 2.5, z: CZ + 5.5, rotY: 0.3, color: 0x8a6a4a });
+    props.add(this.runGroup, 'barrier', { x: CX - 1, z: CZ + 2, rotY: Math.PI / 2, color: 0xffb23f });
     this.buildRailing();
-    const spots: [number, number, boolean][] = [[CX + 1.2, CZ - 2.6, false], [CX + 1.2, CZ + 2.8, true]];
-    for (let i = 0; i < spots.length; i++) {
-      const m = new CharacterModel(MODELS[i % 2 ? 'woman' : 'man']);
-      m.applyLook(randomLook(i % 2 ? 'gang' : 'worker', spots[i][2], () => 0.2 + i * 0.17));
-      m.object.position.set(spots[i][0], 0, spots[i][1]);
-      m.object.rotation.y = -Math.PI / 2;
-      m.whenReady.then(() => m.play('idle', 0)).catch(() => {});
-      this.group.add(m.object);
-      this.peds.push(m);
-    }
+    this.lampMat = mats.unique({ color: 0x1a2a2a, emissive: 0x2fd8c8, emissiveIntensity: 1, roughness: 0.4 });
+    this.lampMesh = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.35, 0.25), this.lampMat);
+    this.lampMesh.position.set(CX - 0.5, 2.2, CZ + 0.6);
+    this.lampMesh.rotation.y = -Math.PI / 2;
+    this.lampMesh.castShadow = false;
+    this.runGroup.add(this.lampMesh);
   }
 
   private buildRailing() {
     const parts: THREE.BufferGeometry[] = [];
     for (let i = 0; i < 5; i++) {
-      parts.push(tint(new THREE.BoxGeometry(0.18, 1.1, 0.18), 0x8a6a4a).translate(CX - 2.5, 0.55, CZ - 7.5 + i * 3.75));
-      parts.push(tint(new THREE.BoxGeometry(0.14, 0.5, 0.14), 0x2fd8c8).translate(CX - 2.5, 1.35, CZ - 7.5 + i * 3.75));
+      parts.push(tint(new THREE.BoxGeometry(0.18, 1.1, 0.18), 0x8a6a4a).translate(RAIL_X, 0.55, CZ - RAIL_HALF + i * (RAIL_HALF * 2 / 4)));
+      parts.push(tint(new THREE.BoxGeometry(0.14, 0.5, 0.14), 0x2fd8c8).translate(RAIL_X, 1.35, CZ - RAIL_HALF + i * (RAIL_HALF * 2 / 4)));
     }
-    parts.push(tint(new THREE.BoxGeometry(0.14, 0.14, 15.2), 0x9aa6ae).translate(CX - 2.5, 1.05, CZ));
-    parts.push(tint(new THREE.BoxGeometry(0.14, 0.14, 15.2), 0x9aa6ae).translate(CX - 2.5, 0.55, CZ));
-    parts.push(tint(new THREE.BoxGeometry(0.12, 1.5, 3.4), 0x7a4a30).translate(CX - 2.65, 0.75, CZ));
-    parts.push(tint(new THREE.BoxGeometry(0.2, 0.12, 3.6), 0xffb23f).translate(CX - 2.65, 1.55, CZ));
+    parts.push(tint(new THREE.BoxGeometry(0.14, 0.14, RAIL_HALF * 2 + 0.2), 0x9aa6ae).translate(RAIL_X, 1.05, CZ));
+    parts.push(tint(new THREE.BoxGeometry(0.14, 0.14, RAIL_HALF * 2 + 0.2), 0x9aa6ae).translate(RAIL_X, 0.55, CZ));
+    parts.push(tint(new THREE.BoxGeometry(0.12, 1.5, 3.4), 0x7a4a30).translate(RAIL_X - 0.15, 0.75, CZ));
+    parts.push(tint(new THREE.BoxGeometry(0.2, 0.12, 3.6), 0xffb23f).translate(RAIL_X - 0.15, 1.55, CZ));
     const geo = mergeGeometries(parts, false);
     parts.forEach((g) => g.dispose());
     if (!geo) return;
@@ -107,27 +112,27 @@ export class RustDocksChasePast implements System {
     mesh.castShadow = false; mesh.receiveShadow = true;
     mesh.matrixAutoUpdate = false; mesh.updateMatrix();
     this.railMesh = mesh;
-    this.group.add(mesh);
+    this.runGroup.add(mesh);
   }
 
   start() {
     if (this.disposed || this.live) return;
-    this.beginChase();
+    this.beginRun();
   }
 
-  stop() { this.endChase(); }
+  stop() { this.endRun(); }
 
   busy(): boolean { return this.live; }
 
-  private beginChase() {
-    if (this.stolen || this.cop) this.endChase();
+  private beginRun() {
+    if (this.stolen || this.cop) this.endRun();
     try {
       const stolenKind = 'sports' in VEHICLE_SPECS ? 'sports' : 'sedan';
       const copKind = 'police' in VEHICLE_SPECS ? 'police' : 'sedan';
       this.stolen = this.game.spawnVehicle(stolenKind, new THREE.Vector3(STOLEN_X, 0.9, START_Z), 0, 0xd8121f);
       this.cop = this.game.spawnVehicle(copKind, new THREE.Vector3(COP_X, 0.9, COP_START_Z), 0, 0x2244cc);
     } catch { this.stolen = null; this.cop = null; return; }
-    if (!this.stolen || !this.cop) { this.endChase(); return; }
+    if (!this.stolen || !this.cop) { this.endRun(); return; }
     for (const v of [this.stolen, this.cop]) {
       v.driver = 'ai';
       v.input.handbrake = false; v.input.throttle = 0; v.input.steer = 0;
@@ -135,28 +140,27 @@ export class RustDocksChasePast implements System {
     }
     this.cop.siren = true;
     this.live = true;
-    this.chaseT = 0;
-    this.chaseLeft = 60 + Math.floor(Math.random() * 31);
-    this.levelJoins = 0;
-    this.banked = false;
-    this.joinCd = 0;
+    this.runT = 0;
+    this.runLeft = RUN_T;
+    this.levelSteps = 0;
+    this.stepCd = 0;
     this.tickAcc = 0;
-    this.boostT = 0;
-    this.game.hud.toast('SIREN CHASE!', 'Cop and stolen car tear past - join while they are level');
+    this.runGroup.visible = true;
+    this.marker.setVisible(true);
+    this.game.hud.toast('SIREN CHASE!', 'Step in only while the cars are level - 6 level steps bank the run');
   }
 
-  private endChase() {
+  private endRun() {
     if (!this.live && !this.stolen && !this.cop) return;
     for (const v of [this.stolen, this.cop]) {
       if (!v || v.destroyed || this.game.player.vehicle === v) continue;
       try { v.siren = false; v.input.throttle = 0; v.input.steer = 0; v.input.handbrake = true; this.game.removeVehicle(v); } catch { /* gone */ }
     }
     this.stolen = null; this.cop = null;
-    if (this.live) {
-      this.live = false;
-      this.nextChaseIn = REPEAT_DELAY;
-      this.setHud('');
-    }
+    this.live = false;
+    this.runGroup.visible = false;
+    this.marker.setVisible(false);
+    this.setHud('');
   }
 
   private steerLane(v: Vehicle, laneX: number) {
@@ -168,11 +172,11 @@ export class RustDocksChasePast implements System {
 
   private driveTick() {
     const s = this.stolen, c = this.cop;
-    if (!s || !c || s.destroyed || c.destroyed) { this.endChase(); return; }
-    const top = this.boostT > 0 ? 12.5 : 10.5;
+    if (!s || !c || s.destroyed || c.destroyed) { this.endRun(); return; }
+    const top = 10.5;
     this.steerLane(s, STOLEN_X);
     s.input.throttle = Math.abs(s.speed) < top ? 0.9 : Math.abs(s.speed) > top + 1 ? -0.3 : 0.35;
-    const desiredGap = 9 * Math.sin(this.chaseT * (Math.PI * 2 / 14));
+    const desiredGap = 9 * Math.sin(this.runT * (Math.PI * 2 / 10));
     this.steerLane(c, COP_X);
     const err = (s.position.z - desiredGap) - c.position.z;
     c.input.throttle = err > 4 ? 1 : err < -4 ? -0.7 : Math.abs(c.speed) < Math.abs(s.speed) ? 0.6 : 0.15;
@@ -183,25 +187,25 @@ export class RustDocksChasePast implements System {
     return Math.abs(this.stolen.position.z - this.cop.position.z) <= LEVEL_TOL;
   }
 
-  private join() {
-    if (!this.live || this.joinCd > 0) return;
-    this.joinCd = JOIN_CD;
+  private step() {
+    if (!this.live || this.stepCd > 0) return;
+    this.stepCd = STEP_CD;
     if (this.isLevel()) {
-      this.levelJoins++;
-      this.game.bus.emit('cash', { amount: PAY.petty, reason: 'rust docks chase level join' });
-      if (this.levelJoins >= NEED_JOINS && !this.banked) {
-        this.banked = true;
-        this.boostT = 6;
+      this.levelSteps++;
+      this.game.bus.emit('cash', { amount: PAY.petty, reason: 'rust docks chase level step' });
+      if (this.levelSteps >= NEED_STEPS) {
         this.game.bus.emit('cash', { amount: PAY.job, reason: 'rust docks chase banked' });
         try { this.game.wanted?.addHeat(40); } catch { /* heat optional */ }
-        this.game.hud.toast('CHASE BANKED!', `+${PAY.job} dollars - you waved the stolen car on`);
+        this.game.hud.toast('CHASE BANKED!', `+${PAY.job} dollars - six level steps`);
+        this.endRun();
         return;
       }
-      this.game.hud.toast('LEVEL JOIN!', `+${PAY.petty} dollars - ${this.levelJoins}/${NEED_JOINS} joins`);
+      this.game.hud.toast('LEVEL STEP!', `+${PAY.petty} dollars - ${this.levelSteps}/${NEED_STEPS} steps`);
     } else {
-      this.chaseLeft = Math.max(0, this.chaseLeft - 10);
-      this.game.hud.toast('ONE CAR AHEAD', 'Bad timing - 10 s off the chase');
-      if (this.chaseLeft <= 0) this.endChase();
+      this.runLeft = Math.max(0, this.runLeft - 10);
+      try { this.game.wanted?.addHeat(15); } catch { /* heat optional */ }
+      this.game.hud.toast('MISSED LEVEL', 'One car ahead - 10 s off the run and heat rises');
+      if (this.runLeft <= 0) this.endRun();
     }
   }
 
@@ -219,24 +223,30 @@ export class RustDocksChasePast implements System {
     const camD2 = (cam.x - CX) ** 2 + (cam.z - CZ) ** 2;
     this.group.visible = camD2 <= NEAR * NEAR;
     if (camD2 > NEAR * NEAR) return;
-    if (camD2 < 120 * 120) for (const m of this.peds) m.update(d);
 
     const p = this.game.player.position;
-    const nearSpot = (p.x - CX) ** 2 + (p.z - CZ) ** 2 < JOIN_R * JOIN_R;
+    const nearSpot = (p.x - CX) ** 2 + (p.z - CZ) ** 2 < STEP_R * STEP_R;
 
     if (!this.live) {
-      this.nextChaseIn -= d;
-      if (this.nextChaseIn <= 0 && !this.game.dead) this.beginChase();
-      this.setHud(nearSpot ? `NEXT SIREN CHASE - ${Math.ceil(Math.max(0, this.nextChaseIn))} s` : '');
+      this.runGroup.visible = false;
+      if (nearSpot && !this.game.player.vehicle && !this.game.dead) {
+        (this.game as any).interact?.offer({
+          id: 'rust-docks-chase-past-start', x: CX, y: 1, z: CZ, r: STEP_R, priority: 6,
+          label: `Start the chase run - ${RUN_T} s, step while cars are level`,
+          act: () => this.beginRun(),
+        });
+        this.setHud('CHASE RUN - start the 150 s chase');
+      } else {
+        this.setHud('');
+      }
       return;
     }
-    this.chaseT += d;
-    this.chaseLeft -= d;
-    this.boostT = Math.max(0, this.boostT - d);
-    this.joinCd = Math.max(0, this.joinCd - d);
+    this.runT += d;
+    this.runLeft -= d;
+    this.stepCd = Math.max(0, this.stepCd - d);
     this.game.frameBlips.push(this.blip);
-    if (this.chaseLeft <= 0 || (this.stolen && this.stolen.position.z > END_Z && this.cop && this.cop.position.z > END_Z)) {
-      this.endChase();
+    if (this.runLeft <= 0 || (this.stolen && this.stolen.position.z > END_Z && this.cop && this.cop.position.z > END_Z)) {
+      this.endRun();
       return;
     }
     this.tickAcc += d;
@@ -244,39 +254,46 @@ export class RustDocksChasePast implements System {
       this.tickAcc = 0;
       this.driveTick();
     }
-    if (nearSpot && !this.game.player.vehicle && !this.game.dead && this.joinCd <= 0) {
-      const level = this.isLevel();
+    const gap = this.stolen && this.cop ? this.stolen.position.z - this.cop.position.z : 0;
+    const level = Math.abs(gap) <= LEVEL_TOL;
+    if (level !== this.markerLevel) {
+      this.markerLevel = level;
+      this.marker.setColor(level ? 0x3cdc5a : 0xffb23f);
+    }
+    this.marker.set(RAIL_X, 1.6, CZ + Math.max(-1, Math.min(1, gap / 12)) * RAIL_HALF, 0.35);
+    if (this.lampMat) this.lampMat.emissiveIntensity = level ? 2.2 + Math.sin(this.runT * 6) * 1.2 : 0.7 + Math.sin(this.runT * 3) * 0.3;
+    if (nearSpot && !this.game.player.vehicle && !this.game.dead && this.stepCd <= 0) {
       (this.game as any).interact?.offer({
-        id: 'rust-docks-chase-past-join', x: CX, y: 1, z: CZ, r: JOIN_R, priority: 6, hold: JOIN_HOLD,
-        label: level ? `Join the chase - cars level, hold, +${PAY.petty} dollars (${this.levelJoins}/${NEED_JOINS})`
-          : `Join the chase - one car is ahead, hold, -10 s`,
-        act: () => this.join(),
+        id: 'rust-docks-chase-past-step', x: CX, y: 1, z: CZ, r: STEP_R, priority: 6,
+        label: level ? `Step - cars level, +${PAY.petty} dollars (${this.levelSteps}/${NEED_STEPS})`
+          : `Step - one car ahead, -10 s`,
+        act: () => this.step(),
       });
     }
-    if (nearSpot) {
-      this.setHud(this.isLevel() ? `CARS LEVEL - hold to join, +${PAY.petty} (${this.levelJoins}/${NEED_JOINS})`
-        : `CHASE LIVE - ${Math.ceil(this.chaseLeft)} s, wait for level`);
-    } else {
-      this.setHud(`CHASE PAST - ${Math.ceil(this.chaseLeft)} s`);
-    }
+    this.setHud(nearSpot
+      ? (level ? `CARS LEVEL - step, +${PAY.petty} (${this.levelSteps}/${NEED_STEPS})` : `CHASE LIVE - wait for level, ${Math.ceil(this.runLeft)} s`)
+      : `CHASE - ${Math.ceil(this.runLeft)} s, ${this.levelSteps}/${NEED_STEPS} level steps`);
   }
 
   debug() {
     return {
       active: this.live, visible: this.group.visible,
-      chaseLeft: Math.max(0, Math.round(this.chaseLeft)),
-      level: this.isLevel(), levelJoins: this.levelJoins,
+      runLeft: Math.max(0, Math.round(this.runLeft)),
+      level: this.isLevel(), levelSteps: this.levelSteps,
       gap: this.stolen && this.cop ? Math.round(this.stolen.position.z - this.cop.position.z) : 0,
     };
   }
 
   dispose() {
     this.disposed = true;
-    this.endChase();
+    this.endRun();
     this.hud?.remove();
     this.ring.remove();
+    this.marker.remove();
     this.game.gfx.scene.remove(this.group);
     this.railMesh?.geometry.dispose();
+    this.lampMesh?.geometry.dispose();
+    this.lampMat?.dispose();
     delete (this.game as any).rustDocksChasePast;
   }
 }

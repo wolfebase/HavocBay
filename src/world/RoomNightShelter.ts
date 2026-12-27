@@ -60,7 +60,8 @@ export class RoomNightShelter implements System {
   }
 
   private tint(geo: THREE.BufferGeometry, hex: number, x: number, y: number, z: number, rx = 0, ry = 0, rz = 0): THREE.BufferGeometry {
-    const g = geo.toNonIndexed();
+    const g = geo.index ? geo.toNonIndexed() : geo;
+    g.deleteAttribute('uv'); // Match the vertex-coloured chamfered facade.
     if (rx) g.rotateX(rx); if (ry) g.rotateY(ry); if (rz) g.rotateZ(rz);
     g.translate(x, y, z);
     const c = new THREE.Color(hex), n = g.attributes.position.count, arr = new Float32Array(n * 3);

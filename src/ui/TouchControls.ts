@@ -352,6 +352,8 @@ export class TouchControls implements System {
     this.owned.clear(); this.held.clear(); this.stickId = this.lookId = -1; this.ax = this.ay = 0;
     this.game.input.stickX = this.game.input.stickY = 0;
     if (this.stickEl) this.stickEl.style.display = 'none';
+    const chat = (this.game as any).chat;
+    if (chat?.active && chat.openChat) { chat.openChat(); return; }
     this.chatEl.classList.add('open');
     this.chatInput.value = '';
     this.chatInput.focus();

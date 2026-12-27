@@ -1,36 +1,24 @@
 /**
- * S423 [N7] — Chat: talk to the city.
- * DOM panel bottom-left, channels near / zone / venue / party / global (+ dm),
- * commands /w /e /mute /block /report /passive /help. Zero cost in net 'off'
- * mode: no DOM, no listener, update() returns immediately.
+ * City, proximity, party and direct chat. Shared input for touch and desktop.
+ * Channel buttons set the audience. A mixed feed keeps incoming direct messages visible.
  * Input pattern copied from src/dev/Cheats.ts: one capture-phase window
  * keydown listener that owns the text buffer while open, so Input never
  * sees chat keys. All text is rendered with textContent (never innerHTML).
  */
 import * as THREE from 'three';
+import { ChatPanel, type ChatEntry } from './ChatPanel';
 import type { Game, System } from '../core/Game';
 import { EMOTES, LIMITS } from './protocol';
 import type { Channel } from './protocol';
 import type { Remote, SampleOut } from './Net';
 
 const MAX_PER_CHANNEL = 100;
-const VISIBLE_LINES = 8;
 const FADE_AFTER_S = 10;
 const BARK_DIST = 35;
 const NS = 'online.social';
-const HELP_TEXT = '/help /spawn /w <name> <text> /e <emote> /mute <name> /block <name> /report <name> /passive — Tab cycles channels';
-
-const CHANNEL_COLORS: Record<string, string> = {
-  near: '#ffffff',
-  zone: '#2ee6c8',
-  venue: '#ff4dd8',
-  party: '#ffd24d',
-  global: '#ff8a3d',
-  dm: '#ff6bd6',
-};
-const CHANNEL_ORDER: Channel[] = ['near', 'zone', 'venue', 'party', 'global'];
-
-interface ChatEntry { ch: string; name: string; text: string; system: boolean; seq: number; }
+const HELP_TEXT = 'People for messages, mute, block or report · /spawn · /w <name> <text> · /e <emote> · /call <text> · /passive';
+const CHANNEL_ORDER: Channel[] = ['global', 'near', 'zone', 'party'];
+interface Peer { id: number; name: string }
 interface ProfileApi {
   get?: <T>(ns: string, key: string, def: T) => T;
   set?: (ns: string, key: string, value: unknown) => boolean;
@@ -53,8 +41,8 @@ export class ChatUI implements System {
   private readonly muted = new Set<string>(); // lower-cased names
   private readonly blocked = new Set<string>(); // lower-cased names
   private root: HTMLDivElement | null = null;
-  private linesEl: HTMLDivElement | null = null;
-  private headerEl: HTMLSpanElement | null = null;
+  private panel?: ChatPanel;
+  private target?: Peer;
   private inputEl: HTMLInputElement | null = null;
   private readonly sample: SampleOut = { x: 0, y: 0, z: 0, yaw: 0, vx: 0, vy: 0, vz: 0, flags: 0, anim: 0, vehKind: 255, seat: 0, qx: 0, qy: 0, qz: 0, qw: 1 };
   private readonly names = new Map<number, string>(); // id -> name, so 'left the city' lines can name people
@@ -72,25 +60,34 @@ export class ChatUI implements System {
     this.loadSocial();
     this.buildDom();
     net.on?.('chat', (msg: any) => this.onIncoming(msg));
-    net.on?.('sys', (msg: any) => { if (typeof msg?.text === 'string') this.pushEntry(this.channel, '', msg.text.slice(0, 200), true); });
+    net.on?.('sys', (msg: any) => {
+      if (typeof msg?.text === 'string') this.pushEntry(this.channel, '', msg.text.slice(0, 200), true);
+      if (msg.notice === 'report' && !this.open) this.game.hud.toast('REPORT', msg.text);
+    });
     net.on?.('welcome', (msg: any) => {
       this.names.clear();
+      this.endDirect();
+      (this.game as any).net.blocked?.clear?.();
       for (const p of msg?.players ?? []) if (typeof p?.id === 'number') this.names.set(p.id, String(p.name ?? ''));
+      this.panel?.roster();
       if (net.mode !== 'ws') return;
       if (this.welcomed) return; // a reconnect: the line is already there
       this.welcomed = true;
       const n = this.names.size;
-      this.pushEntry(this.channel, '', n === 0 ? `you are in the city as ${msg?.name ?? 'you'} - nobody else yet` : `you are in the city as ${msg?.name ?? 'you'} - with ${[...this.names.values()].join(', ')}`, true);
+      this.pushEntry(this.channel, '', 'Joined as ' + (msg?.name ?? 'you') + (n ? ' · ' + (n + 1) + ' in the city' : ' · First in the city'), true);
     });
     net.on?.('join', (msg: any) => {
       if (typeof msg?.id !== 'number') return;
       this.names.set(msg.id, String(msg.name ?? ''));
+      this.panel?.roster();
       this.pushEntry(this.channel, '', `${msg.name ?? 'someone'} joined the city`, true);
     });
     net.on?.('leave', (msg: any) => {
       const name = this.names.get(msg?.id);
       if (name === undefined) return;
       this.names.delete(msg.id);
+      if (this.target?.id === msg.id) this.endDirect();
+      this.panel?.roster();
       this.pushEntry(this.channel, '', `${name} left`, true);
     });
     window.addEventListener('keydown', (e) => this.onKey(e), true);
@@ -137,21 +134,8 @@ export class ChatUI implements System {
     const host = document.getElementById('ui') ?? document.body;
     const root = document.createElement('div');
     root.id = 'hb-chat';
-    const header = document.createElement('div');
-    header.id = 'hb-chat-header';
-    const headerText = document.createElement('span');
-    headerText.id = 'hb-chat-channel';
-    const hint = document.createElement('span');
-    hint.id = 'hb-chat-hint';
-    hint.textContent = 'Enter / Esc';
-    header.append(headerText, hint);
     const lines = document.createElement('div');
     lines.id = 'hb-chat-lines';
-    const row = document.createElement('div');
-    row.id = 'hb-chat-row';
-    const prompt = document.createElement('span');
-    prompt.id = 'hb-chat-prompt';
-    prompt.textContent = '>';
     const input = document.createElement('input');
     input.id = 'hb-chat-input';
     input.spellcheck = false;
@@ -163,75 +147,76 @@ export class ChatUI implements System {
     input.placeholder = 'say something';
     // The <input> owns the text (phone keyboards send no usable keydown keys); the buffer mirrors it.
     input.addEventListener('input', () => { this.buffer = input.value.slice(0, LIMITS.CHAT_MAX); this.sendTyping(); });
-    input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.keyCode === 13) { e.preventDefault(); e.stopPropagation(); this.buffer = input.value; this.submit(); this.setOpen(false); }
-    });
-    input.addEventListener('blur', () => {
-      // Tapping the game on a phone closes chat (keeps a typed draft out of the way of the controls).
-      if (this.open && (document.body.classList.contains('hb-touch') || navigator.maxTouchPoints > 0)) setTimeout(() => { if (this.open && document.activeElement !== input) this.setOpen(false); }, 150);
-    });
-    row.append(prompt, input);
-    root.append(header, lines, row);
+    root.addEventListener('keydown',e=>e.stopPropagation());
     host.appendChild(root);
-    const style = document.createElement('style');
-    style.textContent = [
-      '#hb-chat{position:absolute;left:16px;bottom:16px;width:420px;max-width:calc(100vw - 32px);z-index:30;',
-      'pointer-events:none;background:rgba(4,8,12,.78);border:1px solid rgba(255,255,255,.16);border-radius:10px;',
-      'padding:8px 10px;font-family:Rajdhani,system-ui,sans-serif;color:#fff;transition:opacity .4s ease}',
-      '#hb-chat-header{display:flex;justify-content:space-between;font-size:13px;letter-spacing:.12em;margin-bottom:4px}',
-      '#hb-chat-channel{font-weight:700}#hb-chat-hint{opacity:.55}',
-      '#hb-chat-lines{display:flex;flex-direction:column;gap:1px;height:8.8em;overflow:hidden}',
-      '#hb-chat-lines:empty{display:none}',
-      '.hb-chat-line{font-size:17px;line-height:1.1em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
-      '#hb-chat-row{display:none;gap:8px;border-top:1px solid rgba(255,255,255,.14);padding-top:6px;margin-top:6px;font-size:17px}',
-      '#hb-chat.open #hb-chat-row{display:flex}',
-      '#hb-chat-input{flex:1;min-width:0;min-height:32px;background:transparent;border:0;outline:0;color:#fff;font:inherit;font-size:16px;caret-color:#ffd25a;pointer-events:auto}',
-      '#hb-chat-input::placeholder{color:rgba(255,255,255,.4)}',
-    ].join('');
-    document.head.appendChild(style);
     this.root = root;
-    this.linesEl = lines;
-    this.headerEl = headerText;
     this.inputEl = input;
-    root.style.opacity = '0.25';
+    this.panel = new ChatPanel(root,lines,input,{
+      open: () => this.openChat(), close: () => this.closeChat(),
+      send: () => { this.buffer = input.value; this.submit(); },
+      channel: ch => this.switchChannel(ch),
+      players: () => this.names,
+      social: () => (this.game as any).social,
+      direct: peer => this.direct(peer),
+      muted: p => this.muted.has(p.name.toLowerCase()),
+      blocked: p => this.isBlocked(p),
+      choose: (p,op) => this.action(p,op),
+    });
     this.refreshHeader();
-    this.renderLines();
   }
 
-  private refreshHeader(): void {
-    if (!this.headerEl) return;
-    this.headerEl.textContent = this.channel.toUpperCase();
-    this.headerEl.style.color = CHANNEL_COLORS[this.channel] ?? '#ffffff';
+  refreshRoster(): void { this.panel?.roster(); }
+  partyInvite(name: string): void {
+    this.pushEntry('party','','Party invite from ' + name + ' · Open People to join within 60 s.',true);
+    this.refreshRoster();
+  }
+  isHidden(id: number, name: string): boolean {
+    return this.muted.has(name.toLowerCase()) || this.isBlocked({id,name});
   }
 
-  private renderLines(): void {
-    if (!this.linesEl) return;
-    // One combined feed (every channel, newest last); Tab only changes the channel you SEND on.
-    const shown = this.all.slice(-VISIBLE_LINES);
-    while (this.linesEl.children.length > shown.length) this.linesEl.lastElementChild!.remove();
-    while (this.linesEl.children.length < shown.length) {
-      const div = document.createElement('div');
-      div.className = 'hb-chat-line';
-      this.linesEl.appendChild(div);
+  isBlocked(p: Peer): boolean {
+    return !!(this.game as any).net?.blocked?.has(p.id) || this.blocked.has(p.name.toLowerCase());
+  }
+
+  private action(p: Peer, op: 'mute' | 'block' | 'report'): void {
+    const client = this.findPlayer(p.name);
+    if (!client || client.id !== p.id) { this.pushEntry(this.channel,'','That player left the city.',true); return; }
+    if (op === 'report') {
+      (this.game as any).net?.sendJson?.({ t:'report', id:p.id, targetName:p.name, reason:'other' });
+    } else {
+      (this.game as any).playerMenu?.chatAction?.(p.id,op);
+      if (this.target?.id === p.id) this.endDirect();
     }
-    for (let i = 0; i < shown.length; i++) {
-      const div = this.linesEl.children[i] as HTMLDivElement;
-      const e = shown[i];
-      const text = e.system ? e.text : e.ch === 'global' ? `${e.name}: ${e.text}` : `[${e.ch.toUpperCase()}] ${e.name}: ${e.text}`;
-      if (div.textContent !== text) div.textContent = text;
-      div.style.color = e.system ? '#9aa3ad' : (CHANNEL_COLORS[e.ch] ?? '#ffffff');
-    }
+    this.panel?.roster();
   }
 
-  private pushEntry(ch: string, name: string, text: string, system: boolean): void {
+  direct(p: Peer): void {
+    if (this.isBlocked(p) || this.names.get(p.id) !== p.name) return;
+    if (!this.open) this.openChat();
+    this.target = p;
+    this.buffer = ''; this.syncInput(); this.refreshHeader();
+  }
+
+  private endDirect(): void {
+    if (!this.target) return;
+    this.target = undefined;
+    this.buffer = ''; this.syncInput(); this.refreshHeader();
+  }
+
+  private refreshHeader(): void { this.panel?.channel(this.channel,this.target); }
+
+  private pushEntry(ch: string, name: string, text: string, system: boolean, id?: number, to?: string): void {
     const arr = this.history.get(ch) ?? [];
-    arr.push({ ch, name, text, system, seq: this.seq++ });
+    const at = new Date().toTimeString().slice(0,5);
+    const mine = typeof id === 'number' && id === (this.game as any).net?.localId;
+    const e = { ch, name, text, system, seq:this.seq++, mine, id, at, to };
+    arr.push(e);
     while (arr.length > MAX_PER_CHANNEL) arr.shift();
-    this.history.set(ch, arr);
-    this.all.push(arr[arr.length - 1]);
-    while (this.all.length > MAX_PER_CHANNEL) this.all.shift();
+    this.history.set(ch,arr);
+    this.all.push(e);
+    if (this.all.length > MAX_PER_CHANNEL) this.all.shift();
     this.wake();
-    this.renderLines();
+    this.panel?.append(e);
   }
 
   private wake(): void {
@@ -251,7 +236,7 @@ export class ChatUI implements System {
     if (this.muted.has(lower) || this.blocked.has(lower)) return;
     if (typeof msg?.id === 'number' && ((this.game as any).net?.blocked as Set<number> | undefined)?.has(msg.id)) return;
     // A DM shows in the combined feed (pink) but never moves you off the channel you were talking on.
-    this.pushEntry(ch, name, text.slice(0, LIMITS.CHAT_MAX), false);
+    this.pushEntry(ch, name, text.slice(0, LIMITS.CHAT_MAX), false, msg.id, msg.toName);
     this.maybeBark(msg, name, text);
   }
 
@@ -280,23 +265,24 @@ export class ChatUI implements System {
     if (open && !this.canOpen()) return;
     this.open = open;
     if (this.root) this.root.classList.toggle('open', open);
+    this.panel?.setOpen(open);
     if (open) {
       this.wake();
-      this.buffer = prefill;
+      if (prefill) this.buffer = prefill;
       this.histIdx = -1;
       document.exitPointerLock?.();
       try { (this.game.input as any).keys?.clear?.(); } catch { /* input shape varies */ }
       this.syncInput();
       this.inputEl?.focus();
     } else {
-      this.buffer = '';
-      this.syncInput();
       this.inputEl?.blur();
+      if (window.scrollY) window.scrollTo(0,0);
     }
   }
 
   private syncInput(): void {
     if (this.inputEl && this.inputEl.value !== this.buffer) this.inputEl.value = this.buffer;
+    this.panel?.reflect();
   }
 
   private onKey(e: KeyboardEvent): void {
@@ -307,19 +293,29 @@ export class ChatUI implements System {
       if (e.repeat || foreignField) return; // another text field (join screen, touch chat bar) owns this key
       if (e.code === 'Enter' || e.key === 'Enter' || e.code === 'Slash') {
         if (!this.canOpen()) return;
-        e.preventDefault(); e.stopPropagation();
+        e.preventDefault(); e.stopImmediatePropagation();
         this.setOpen(true, e.code === 'Slash' ? '/' : '');
       }
       return;
     }
-    e.stopPropagation(); // the game's Input never sees keys while chat is open
+    if (foreignField || e.isComposing || e.keyCode === 229) return;
+    if (e.code === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); this.closeChat(); return; }
+    if (e.code === 'Tab' && this.root) {
+      e.preventDefault(); e.stopImmediatePropagation();
+      if (e.ctrlKey) { this.cycleChannel(e.shiftKey ? -1 : 1); return; }
+      const controls = [...this.root.querySelectorAll<HTMLElement>('button, input, [tabindex="0"]')].filter(el=>el.offsetWidth);
+      const i = t ? controls.indexOf(t) : -1;
+      controls[(i + (e.shiftKey ? -1 : 1) + controls.length) % controls.length]?.focus();
+      return;
+    }
+    if (t?.tagName === 'BUTTON' || t?.id === 'hb-chat-lines') return;
+    e.stopImmediatePropagation(); // keep chat shortcuts out of gameplay
     const isEnter = e.code === 'Enter' || e.key === 'Enter' || e.keyCode === 13;
     if (isEnter || ['Escape', 'Tab', 'ArrowUp', 'ArrowDown'].includes(e.code)) e.preventDefault();
-    if (this.inputEl && document.activeElement !== this.inputEl && !isEnter && e.code !== 'Escape') this.inputEl.focus();
-    if (isEnter) { if (this.inputEl) this.buffer = this.inputEl.value; this.submit(); this.setOpen(false); return; }
+    if (this.root?.classList.contains('browsing')) return;
+    if (this.inputEl && document.activeElement !== this.inputEl && !isEnter) this.inputEl.focus();
+    if (isEnter) { if (this.inputEl) this.buffer = this.inputEl.value; this.submit(); return; }
     switch (e.code) {
-      case 'Escape': this.setOpen(false); return;
-      case 'Tab': this.cycleChannel(e.shiftKey ? -1 : 1); return;
       case 'ArrowUp': {
         if (this.histIdx < this.sentHistory.length - 1) { this.histIdx++; this.buffer = this.sentHistory[this.histIdx]; this.syncInput(); }
         return;
@@ -334,10 +330,19 @@ export class ChatUI implements System {
   }
 
   private sendTyping(): void {
+    if (this.channel !== 'near' || this.target) return;
     const now = performance.now();
     if (now - this.typingSent < 2500) return;
     this.typingSent = now;
     (this.game as any).net?.sendJson?.({ t: 'typing' });
+  }
+
+  private switchChannel(ch: Channel): void {
+    // A private draft should never be carried over into a broader audience.
+    this.endDirect();
+    if (this.channel !== ch && this.channel !== 'global') { this.buffer = ''; this.syncInput(); }
+    this.channel = ch;
+    this.refreshHeader();
   }
 
   private cycleChannel(dir: number): void {
@@ -347,9 +352,7 @@ export class ChatUI implements System {
       idx = (idx + dir + CHANNEL_ORDER.length) % CHANNEL_ORDER.length;
       const next = CHANNEL_ORDER[idx];
       if (next === 'venue' && !(this.game as any).venues?.current) continue;
-      this.channel = next;
-      this.refreshHeader();
-      this.renderLines();
+      this.switchChannel(next);
       this.wake();
       return;
     }
@@ -362,15 +365,19 @@ export class ChatUI implements System {
     this.buffer = '';
     this.syncInput();
     if (!raw) return;
-    this.sentHistory.unshift(raw);
-    this.sentHistory.length = Math.min(this.sentHistory.length, 20);
+    if (!this.target && this.channel === 'global' && !/^\/w\s/i.test(raw)) {
+      this.sentHistory.unshift(raw);
+      this.sentHistory.length = Math.min(this.sentHistory.length, 20);
+    }
     this.histIdx = -1;
     if (raw.startsWith('/')) this.runCommand(raw.slice(1));
+    else if (this.target) this.sendChat('dm',raw,{to:this.target.id,targetName:this.target.name});
     else this.sendChat(this.channel, raw);
   }
 
   private sendChat(ch: Channel, text: string, extra?: Record<string, unknown>): void {
     const net = (this.game as any).net as { sendJson?: (o: Record<string, unknown>) => void } | undefined;
+    if ((net as any)?.mode === 'ws' && !(net as any)?.online) { this.pushEntry(ch,'','Offline. Reconnect to send messages.',true); return; }
     net?.sendJson?.({ t: 'chat', ch, text: text.slice(0, LIMITS.CHAT_MAX), ...extra });
   }
 
@@ -387,6 +394,11 @@ export class ChatUI implements System {
     const arg = rest.join(' ');
     const lower = (cmd ?? '').toLowerCase();
     switch (lower) {
+      case 'call': {
+        const zone = (this.game as any).zoneCallouts;
+        if (zone) zone.call(arg); else this.sendChat('zone',arg);
+        return;
+      }
       case 'spawn': {
         const ss = (this.game as any).sharedSpawn;
         if (!ss?.toCorner) { this.pushEntry(this.channel, '', 'spawn is not available', true); return; }
@@ -399,11 +411,16 @@ export class ChatUI implements System {
         this.pushEntry(this.channel, '', HELP_TEXT, true);
         return;
       case 'w': {
-        const [target, ...words] = rest;
-        if (!target || words.length === 0) { this.pushEntry(this.channel, '', 'usage: /w <name> <text>', true); return; }
-        const player = this.findPlayer(target);
-        if (!player) { this.pushEntry(this.channel, '', `no player named ${target}`, true); return; }
-        this.sendChat('dm', words.join(' '), { to: player.id });
+        const quoted = /^"([^"]+)"\s+(.+)$/.exec(arg);
+        const matches = quoted ? [quoted[1]] : [...this.names.values()].filter(name =>
+          arg.toLowerCase().startsWith(name.toLowerCase() + ' '));
+        const player = matches.length === 1 ? this.findPlayer(matches[0]) : null;
+        if (!player) {
+          this.pushEntry(this.channel,'','Choose a player in People or use /w "Full Name" message.',true);
+          return;
+        }
+        const text = quoted ? quoted[2] : arg.slice(player.name.length + 1);
+        this.sendChat('dm', text, { to: player.id, targetName: player.name });
         return;
       }
       case 'e': {
@@ -415,31 +432,12 @@ export class ChatUI implements System {
         this.pushEntry(this.channel, '', `*${emote}*`, true);
         return;
       }
-      case 'mute': {
-        if (!rest[0]) { this.pushEntry(this.channel, '', 'usage: /mute <name>', true); return; }
-        this.muted.add(rest[0].toLowerCase());
-        this.saveList('muted', this.muted);
-        this.pushEntry(this.channel, '', `muted ${rest[0]}`, true);
-        return;
-      }
-      case 'block': {
-        if (!rest[0]) { this.pushEntry(this.channel, '', 'usage: /block <name>', true); return; }
-        this.blocked.add(rest[0].toLowerCase());
-        this.saveList('blocked', this.blocked);
-        const player = this.findPlayer(rest[0]);
-        if (player) {
-          ((this.game as any).net.blocked ??= new Set<number>()).add(player.id);
-          (this.game as any).net?.sendJson?.({ t: 'block', id: player.id, on: true });
-        }
-        this.pushEntry(this.channel, '', `blocked ${rest[0]}`, true);
-        return;
-      }
+      case 'mute':
+      case 'block':
       case 'report': {
-        if (!rest[0]) { this.pushEntry(this.channel, '', 'usage: /report <name>', true); return; }
-        const player = this.findPlayer(rest[0]);
-        if (!player) { this.pushEntry(this.channel, '', `no player named ${rest[0]}`, true); return; }
-        (this.game as any).net?.sendJson?.({ t: 'report', id: player.id, reason: rest.slice(1).join(' ') || 'other', ctx: this.recent(40) });
-        this.pushEntry(this.channel, '', `report sent for ${rest[0]}`, true);
+        const player = this.findPlayer(arg);
+        if (!player) { this.pushEntry(this.channel,'','Use People to choose a player in this city.',true); return; }
+        this.action(player,lower);
         return;
       }
       case 'passive': {
@@ -468,7 +466,7 @@ export class ChatUI implements System {
     this.fadeTimer += dt;
     if (this.fadeTimer >= FADE_AFTER_S) {
       this.faded = true;
-      if (this.root) this.root.style.opacity = '0.25';
+      this.panel?.fade();
     }
   }
 

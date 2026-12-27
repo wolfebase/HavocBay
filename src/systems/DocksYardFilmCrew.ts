@@ -1,6 +1,6 @@
-// Rust Docks Yard Film Crew: the shadow is the frame. A crane shadow sweeps
-// the yard; a take only counts while it crosses the actor. Roll on the shadow,
-// never on the clap - a sunlit roll costs 10 seconds.
+// Rust Docks Yard Film Crew: the track is the take. A dolly camera runs the
+// rail across the yard and the frame moves with it - a take only holds while
+// you stay in the frame. Step out and a hold costs 10 seconds.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Game, System, Blip } from '../core/Game';
@@ -10,38 +10,37 @@ import { props } from '../render/PropKit';
 import { CharacterModel, MODELS, randomLook } from '../entities/CharacterModel';
 import { VEHICLE_SPECS, type Vehicle } from '../entities/Vehicle';
 import { PAY } from './Bank';
+import { charge } from '../core/Wallet';
 
 const CX = -308, CZ = -388;
 const NEAR = 300;
-const AX0 = -313, AX1 = -303;          // actor walkway along x at z = CZ
-const SH_A = -314.5, SH_B = -301.5;    // crane-shadow sweep along x
-const SH_HALF = 1.6;                   // shadow half-width on the actor
-const TRIPOD_X = -312, TRIPOD_Z = -392;
-const RIG_X = -302, RIG_Z = -392;
+const FRONT_Z = -395;              // rust film front, faces south (+z) to the Show spot
+const RAIL_Z = CZ + 2.5;           // dolly rail, east-west
+const TRACK_A = -315, TRACK_B = -301;
+const FRAME_HALF = 4.5;            // player must stay within camX +- FRAME_HALF
+const FRAME_Z = 4;                 // and within CZ +- FRAME_Z
+const CAM_SPEED = 1.4;             // dolly m/s: a jog keeps up easily
 const NEED = 6;
+const SHOOT_LEN = 150;
 
 export class DocksYardFilmCrew implements System {
   static anchor = { x: CX, z: CZ, r: 40 };
-  private group = new THREE.Group();   // at rest: FILM sign + one ring only
-  private live = new THREE.Group();   // set, actor, shadow band, car dressing
+  private group = new THREE.Group();   // at rest: FILM neon + one ring only
+  private live = new THREE.Group();   // front, rail, dolly, crew, props, hero car dressing
   private disposed = false;
   private active = false;
   private left = 0;
   private takes = 0;
-  private inShadow = false;
-  private nextAuto = 0;
-  private hzAcc = 0;
+  private cooldown = 0;
+  private camX = TRACK_A;
+  private camDir = 1;
+  private inFrame = false;
   private tickAcc = 0;
-  private actor: CharacterModel | null = null;
-  private ax = AX0;
-  private adir = 1;
-  private shX = SH_A;
-  private shDir = 1;
   private car: Vehicle | null = null;
+  private director: CharacterModel | null = null;
+  private dolly = new THREE.Group();
   private myGeos: THREE.BufferGeometry[] = [];
-  private tallyMat = mats.unique({ color: 0x2a1a10, emissive: 0xff2222, emissiveIntensity: 0.25 });
-  private shadowMat = mats.uniqueBasic({ color: 0x0a0f1a, transparent: true, opacity: 0.42, depthWrite: false });
-  private shadow!: THREE.Mesh;
+  private lampMat = mats.unique({ color: 0x2a1a10, emissive: 0xffb830, emissiveIntensity: 1.2, roughness: 0.4 });
   private ring!: ReturnType<typeof inst.add>;
   private hud: HTMLDivElement | null = null;
   private lastHud = '';
@@ -49,14 +48,12 @@ export class DocksYardFilmCrew implements System {
 
   constructor(private game: Game) {
     (game as any).docksYardFilmCrew = this;
-    this.nextAuto = this.game.time + 360;
     this.group.name = 'docks-yard-film-crew';
     this.live.name = 'docks-yard-film-crew-live';
     game.gfx.scene.add(this.group);
     game.gfx.scene.add(this.live);
-    this.ring = inst.add('ring', { x: CX, y: 0.1, z: CZ, scale: 3, color: 0xffc93d, owner: this.group });
-    this.ring.setVisible(false);
-    this.buildStatic();
+    this.ring = inst.add('ring', { x: CX, y: 0.1, z: CZ, scale: 2.5, color: 0xffc93d, owner: this.group });
+    props.add(this.group, 'neon', { x: CX, y: 4.2, z: FRONT_Z + 0.5, text: 'FILM', color: 0xffc93d });
     this.buildLive();
     this.live.visible = false;
     this.hud = document.createElement('div');
@@ -76,72 +73,85 @@ export class DocksYardFilmCrew implements System {
     list.push(geo);
   }
 
-  private buildStatic() {
-    props.add(this.group, 'neon', { x: CX, y: 4.2, z: CZ - 4, rotY: Math.PI, text: 'FILM', color: 0xffc93d });
+  private merged(list: THREE.BufferGeometry[], parent: THREE.Object3D) {
+    const geo = mergeGeometries(list, false);
+    list.forEach((g) => g.dispose());
+    if (!geo) return;
+    this.myGeos.push(geo);
+    const mesh = new THREE.Mesh(geo, mats.std({ vertexColors: true, roughness: 0.75, metalness: 0.25 }));
+    mesh.castShadow = false; mesh.receiveShadow = true;
+    mesh.matrixAutoUpdate = false; mesh.updateMatrix();
+    parent.add(mesh);
   }
 
   private buildLive() {
-    props.add(this.live, 'lamp', { x: -310, z: CZ - 6, rotY: 0.4, color: 0xffd98a });
-    props.add(this.live, 'floodlight', { x: -304, z: CZ - 6, rotY: -Math.PI / 2, color: 0xffc93d });
-
-    // Camera tripod + crane-shadow rig in ONE merged mesh.
-    const parts: THREE.BufferGeometry[] = [];
-    for (let i = 0; i < 3; i++) {
-      const a = (i / 3) * Math.PI * 2 + 0.4;
-      this.part(parts, new THREE.CylinderGeometry(0.06, 0.09, 1.7, 6), 0x1c1c22, TRIPOD_X + Math.sin(a) * 0.45, 0.8, TRIPOD_Z + Math.cos(a) * 0.45, 0.28 * Math.sin(a), 0, -0.28 * Math.cos(a));
+    // Rust film front: one strong backdrop, teal trim, sodium lamp on the front.
+    const front: THREE.BufferGeometry[] = [];
+    this.part(front, new THREE.BoxGeometry(16, 5, 0.6), 0x8a4630, CX, 2.5, FRONT_Z);
+    this.part(front, new THREE.BoxGeometry(16.6, 0.5, 0.9), 0x2fd8c8, CX, 4.9, FRONT_Z);
+    this.part(front, new THREE.BoxGeometry(16.6, 0.4, 0.9), 0x2a2a30, CX, 0.2, FRONT_Z);
+    this.part(front, new THREE.BoxGeometry(16, 0.35, 1.1), 0x5a3a28, CX, 5.2, FRONT_Z);
+    for (let i = 0; i < 5; i++) {
+      const x = CX - 6 + i * 3;
+      this.part(front, new THREE.BoxGeometry(2.2, 2.6, 0.12), i % 2 ? 0xa05034 : 0x7a3c26, x, 2.9, FRONT_Z + 0.36);
+      this.part(front, new THREE.BoxGeometry(0.12, 2.6, 0.12), 0x3a2a22, x + 1.1, 2.9, FRONT_Z + 0.36);
     }
-    this.part(parts, new THREE.BoxGeometry(0.34, 0.3, 0.34), 0x222226, TRIPOD_X, 1.85, TRIPOD_Z);
-    this.part(parts, new THREE.BoxGeometry(0.34, 0.34, 0.5), 0xc8a030, TRIPOD_X, 1.85, TRIPOD_Z + 0.35);
-    this.part(parts, new THREE.CylinderGeometry(0.09, 0.09, 0.5, 8), 0x8a5a30, TRIPOD_X, 1.55, TRIPOD_Z);
-    this.part(parts, new THREE.BoxGeometry(0.9, 0.4, 0.9), 0x7a7a74, TRIPOD_X, 0.2, TRIPOD_Z, 0, 0.7, 0);
-    // Crane mast, jib and hook that throws the sweeping shadow.
-    this.part(parts, new THREE.BoxGeometry(0.7, 7.2, 0.7), 0x6e6e72, RIG_X, 3.6, RIG_Z);
-    this.part(parts, new THREE.BoxGeometry(0.7, 0.7, 0.7), 0xd86a28, RIG_X, 7.1, RIG_Z);
-    this.part(parts, new THREE.BoxGeometry(9.5, 0.22, 0.22), 0x8a4a22, RIG_X - 3.4, 6.8, RIG_Z, 0, 0, 0.12);
-    this.part(parts, new THREE.BoxGeometry(0.18, 0.18, 6.5), 0x8a4a22, RIG_X - 7.4, 6.5, RIG_Z - 1.6, 0.1, 0, 0.12);
-    this.part(parts, new THREE.CylinderGeometry(0.06, 0.06, 2.2, 6), 0x333333, RIG_X - 7.4, 5.4, RIG_Z - 1.6);
-    this.part(parts, new THREE.BoxGeometry(0.5, 0.5, 0.5), 0xb03030, RIG_X - 7.4, 4.2, RIG_Z - 1.6);
-    this.part(parts, new THREE.BoxGeometry(1.1, 0.5, 1.1), 0x8a8a84, RIG_X, 0.25, RIG_Z, 0, 0.3, 0);
-    this.part(parts, new THREE.BoxGeometry(1.4, 0.35, 1.4), 0x5a5e64, RIG_X, 0.18, RIG_Z + 2.6, 0, -0.2, 0);
-    const geo = mergeGeometries(parts, false);
-    if (geo) {
-      this.myGeos.push(geo);
-      const mesh = new THREE.Mesh(geo, mats.std({ vertexColors: true, roughness: 0.75, metalness: 0.25 }));
-      mesh.castShadow = false; mesh.receiveShadow = true;
-      mesh.matrixAutoUpdate = false; mesh.updateMatrix();
-      this.live.add(mesh);
+    this.part(front, new THREE.BoxGeometry(2.4, 3.4, 0.16), 0x1c2a30, CX, 1.7, FRONT_Z + 0.36);
+    this.part(front, new THREE.BoxGeometry(2.8, 0.3, 0.2), 0x2fd8c8, CX, 3.6, FRONT_Z + 0.4);
+    for (const sx of [-1, 1]) {
+      this.part(front, new THREE.BoxGeometry(0.9, 5.4, 0.9), 0x6e6e72, CX + sx * 8.2, 2.7, FRONT_Z);
+      this.part(front, new THREE.BoxGeometry(1.1, 0.5, 1.1), 0xd86a28, CX + sx * 8.2, 5.5, FRONT_Z);
     }
-    parts.forEach((g) => g.dispose());
+    this.merged(front, this.live);
 
-    const shGeo = new THREE.BoxGeometry(3.2, 3.2, 6);
-    this.myGeos.push(shGeo);
-    this.shadow = new THREE.Mesh(shGeo, this.shadowMat);
-    this.shadow.position.set(this.shX, 1.6, CZ);
-    this.shadow.castShadow = false;
-    this.shadow.renderOrder = 1;
-    this.live.add(this.shadow);
+    const lampGeo = new THREE.SphereGeometry(0.24, 12, 9);
+    this.myGeos.push(lampGeo);
+    const lamp = new THREE.Mesh(lampGeo, this.lampMat);
+    lamp.position.set(CX + 6.2, 4.6, FRONT_Z + 0.7);
+    lamp.castShadow = false;
+    this.live.add(lamp);
 
-    const tallyGeo = new THREE.SphereGeometry(0.22, 12, 9);
-    this.myGeos.push(tallyGeo);
-    const tally = new THREE.Mesh(tallyGeo, this.tallyMat);
-    tally.position.set(TRIPOD_X, 2.15, TRIPOD_Z);
-    tally.castShadow = false;
-    this.live.add(tally);
+    // Track rail: two steel rails on sleepers, one merged mesh.
+    const rail: THREE.BufferGeometry[] = [];
+    for (const dz of [-0.45, 0.45]) this.part(rail, new THREE.BoxGeometry(TRACK_B - TRACK_A, 0.14, 0.12), 0x9aa0a8, (TRACK_A + TRACK_B) / 2, 0.12, RAIL_Z + dz);
+    for (let x = TRACK_A; x <= TRACK_B + 0.01; x += 1.2) this.part(rail, new THREE.BoxGeometry(0.5, 0.09, 1.5), 0x4a3a2c, x, 0.05, RAIL_Z);
+    this.part(rail, new THREE.BoxGeometry(0.5, 0.5, 1.6), 0xd86a28, TRACK_A - 0.4, 0.25, RAIL_Z);
+    this.part(rail, new THREE.BoxGeometry(0.5, 0.5, 1.6), 0xd86a28, TRACK_B + 0.4, 0.25, RAIL_Z);
+    this.part(rail, new THREE.BoxGeometry(TRACK_B - TRACK_A, 0.05, 0.1), 0x2fd8c8, (TRACK_A + TRACK_B) / 2, 0.2, RAIL_Z - 0.7);
+    this.merged(rail, this.live);
+
+    // Dolly cart on the rail: small merged rig, moved by position only.
+    const dollyParts: THREE.BufferGeometry[] = [];
+    this.part(dollyParts, new THREE.BoxGeometry(1.1, 0.35, 0.9), 0x222226, 0, 0.35, 0);
+    this.part(dollyParts, new THREE.BoxGeometry(0.5, 0.5, 0.7), 0xc8a030, 0, 0.85, 0);
+    this.part(dollyParts, new THREE.CylinderGeometry(0.12, 0.12, 0.5, 8), 0x111111, 0, 0.85, -0.55, Math.PI / 2);
+    this.part(dollyParts, new THREE.BoxGeometry(0.9, 0.1, 0.7), 0x2fd8c8, 0, 0.55, 0);
+    for (const sx of [-1, 1]) for (const dz of [-1, 1]) this.part(dollyParts, new THREE.CylinderGeometry(0.18, 0.18, 0.12, 10), 0x111111, sx * 0.45, 0.18, dz * 0.35, 0, 0, Math.PI / 2);
+    this.merged(dollyParts, this.dolly);
+    this.dolly.position.set(this.camX, 0, RAIL_Z);
+    this.live.add(this.dolly);
+
+    props.add(this.live, 'lamp', { x: -314, z: -392, rotY: 0.4, color: 0xffd98a });
+    props.add(this.live, 'floodlight', { x: -302, z: -392, rotY: -Math.PI / 2, color: 0xffc93d });
+    props.add(this.live, 'gantry', { x: -316, z: -393, rotY: 0, text: 'RUST DOCKS', color: 0x2fd8c8 });
+    props.add(this.live, 'crates', { x: -314.5, z: -391, rotY: 0.3, color: 0x8a5a30 });
+    props.add(this.live, 'cones', { x: -301, z: -385, rotY: Math.PI / 2, color: 0xd8622a });
 
     const m = new CharacterModel(MODELS.man);
     m.applyLook(randomLook('worker', false, () => 0.61));
-    m.object.position.set(this.ax, 0, CZ);
-    m.object.rotation.y = Math.PI / 2;
-    m.whenReady.then(() => m.play('walk', 0)).catch(() => {});
-    this.actor = m;
+    m.object.position.set(-314, 0, -393.5);
+    m.object.rotation.y = 0;
+    m.whenReady.then(() => m.play('idle', 0)).catch(() => {});
+    this.director = m;
     this.live.add(m.object);
   }
 
   private spawnCar() {
-    const kind = 'sedan' in VEHICLE_SPECS ? 'sedan' : 'van' in VEHICLE_SPECS ? 'van' : Object.keys(VEHICLE_SPECS)[0];
+    const kind = 'sports' in VEHICLE_SPECS ? 'sports' : 'sedan' in VEHICLE_SPECS ? 'sedan' : Object.keys(VEHICLE_SPECS)[0];
     if (!kind) return;
     try {
-      this.car = this.game.spawnVehicle(kind, new THREE.Vector3(-300, 1.0, -382), Math.PI / 2, 0xffc93d);
+      // Hero car on the street (z = -410), in a kerb bay only while a run is live.
+      this.car = this.game.spawnVehicle(kind, new THREE.Vector3(CX, 0.9, -403.5), Math.PI / 2, 0x2fd8c8);
       if (this.car) this.car.input.handbrake = true;
     } catch { this.car = null; }
   }
@@ -164,39 +174,41 @@ export class DocksYardFilmCrew implements System {
 
   start() {
     if (this.active || this.disposed) return;
+    if (!charge(this.game, PAY.petty, 'track take entry')) {
+      this.game.hud.toast('NOT ENOUGH CASH', `${PAY.petty} dollars entry`);
+      return;
+    }
     this.active = true;
-    this.left = 60 + Math.floor(Math.random() * 31);
+    this.left = SHOOT_LEN;
     this.takes = 0;
-    this.inShadow = false;
-    this.nextAuto = this.game.time + 360;
+    this.cooldown = 0;
+    this.camX = TRACK_A;
+    this.camDir = 1;
+    this.inFrame = false;
     this.live.visible = true;
     this.spawnCar();
-    this.game.bus.emit('mission', { kind: 'start', id: 'docks-yard-film-crew', text: 'Roll only while the crane shadow crosses the actor' });
-    this.game.hud.toast('FILM CREW', 'Roll only while the shadow crosses the actor');
-    this.setHud(`FILM CREW ${this.takes}/${NEED} - ${Math.ceil(this.left)}s`);
+    this.game.bus.emit('mission', { kind: 'start', id: 'docks-yard-film-crew', text: 'Stay in the dolly frame and hold 6 takes' });
+    this.game.hud.toast('TRACK TAKE', `Stay in frame - 6 takes - ${PAY.petty} dollars entry`);
+    this.setHud(`TRACK ${this.takes}/${NEED} - ${Math.ceil(this.left)}s`);
   }
 
   stop() {
     if (!this.active) return;
     this.active = false;
-    this.inShadow = false;
     this.live.visible = false;
-    this.ring.setVisible(false);
-    this.tallyMat.emissiveIntensity = 0.25;
-    this.shadowMat.opacity = 0.42;
     this.setHud('');
     this.removeCar();
   }
 
-  private roll() {
-    if (!this.active) return;
-    if (this.inShadow) {
+  private completeTake() {
+    if (!this.active || this.cooldown > 0) return;
+    this.cooldown = 2.5;
+    if (this.inFrame) {
       this.takes++;
       (this.game as any).audio?.play('/assets/audio/kenney-interface-sounds/confirmation_001.ogg', { volume: 0.5 });
-      this.game.hud.toast('CLEAN TAKE', `${this.takes}/${NEED} in shadow`);
-      this.tallyMat.emissiveIntensity = 2.4;
+      this.game.hud.toast('TAKE HELD', `${this.takes}/${NEED} in frame`);
       if (this.takes >= NEED) {
-        this.game.bus.emit('cash', { amount: PAY.job, reason: 'docks yard film crew' });
+        this.game.bus.emit('cash', { amount: PAY.job, reason: 'track take' });
         this.game.hud.toast('SHOOT BANKED', `+${PAY.job} dollars`);
         this.game.bus.emit('mission', { kind: 'pass', id: 'docks-yard-film-crew' });
         this.stop();
@@ -204,19 +216,19 @@ export class DocksYardFilmCrew implements System {
     } else {
       this.left = Math.max(0, this.left - 10);
       (this.game as any).audio?.play('/assets/audio/kenney-interface-sounds/error_004.ogg', { volume: 0.5 });
-      this.game.hud.toast('SUNLIT ROLL', 'No shadow on the actor - 10 seconds gone');
+      this.game.hud.toast('OUT OF FRAME', 'Hold cost 10 seconds');
       if (this.left <= 0) this.endShoot(false);
     }
   }
 
-  private endShoot(banked: boolean) {
-    if (!banked && this.takes >= 2) {
-      this.game.bus.emit('cash', { amount: PAY.petty, reason: 'partial docks yard film crew' });
-      this.game.hud.toast('PARTIAL BANK', `+${PAY.petty} dollars`);
-    } else if (!banked) {
-      this.game.hud.toast('SHOOT LOST', 'The shadow went home');
+  private endShoot(_banked: boolean) {
+    if (this.takes >= 2) { // entry refunded for a partial shoot
+      this.game.bus.emit('cash', { amount: PAY.petty, reason: 'track take refund' });
+      this.game.hud.toast('PARTIAL SHOOT', `${PAY.petty} dollars entry back`);
+    } else {
+      this.game.hud.toast('SHOOT LOST', 'The dolly went home');
     }
-    this.game.bus.emit('mission', { kind: banked ? 'pass' : 'fail', id: 'docks-yard-film-crew' });
+    this.game.bus.emit('mission', { kind: 'fail', id: 'docks-yard-film-crew' });
     this.stop();
   }
 
@@ -228,65 +240,54 @@ export class DocksYardFilmCrew implements System {
     this.live.visible = near && this.active;
     if (!near) return;
     const d = Math.min(dt, 0.05);
+    const p = this.game.player.position;
+    const distSq = (p.x - CX) ** 2 + (p.z - CZ) ** 2;
 
-    this.hzAcc += d;
-    if (this.hzAcc >= 1) {
-      this.hzAcc = 0;
-      if (!this.active && this.game.time >= this.nextAuto) {
-        const h = this.game.gfx.timeOfDay;
-        if (h >= 16 && h < 22) this.start();
-        else this.nextAuto = this.game.time + 60;
-      }
-    }
+    this.lampMat.emissiveIntensity = this.active ? 1.6 + Math.sin(this.game.time * 6) * 1.1 : 1.0 + Math.sin(this.game.time * 2) * 0.3;
+
     if (!this.active) {
-      this.tallyMat.emissiveIntensity = 0.25 + Math.sin(this.game.time * 2) * 0.1;
+      if (!this.game.dead && !this.game.player.vehicle && distSq < 49) {
+        this.setHud('Track Take - stay in the dolly frame');
+        (this.game as any).interact?.offer({
+          id: 'docks-yard-film-crew-start', x: CX, y: 1, z: CZ, r: 7, priority: 3, hold: 1,
+          label: `Start the Track Take - ${PAY.petty} dollars entry`,
+          act: () => this.start(),
+        });
+      } else this.setHud('');
       return;
     }
 
-    this.ax += this.adir * 1.3 * d;
-    if (this.ax >= AX1) { this.ax = AX1; this.adir = -1; }
-    else if (this.ax <= AX0) { this.ax = AX0; this.adir = 1; }
-    this.shX += this.shDir * 2.1 * d;
-    if (this.shX >= SH_B) { this.shX = SH_B; this.shDir = -1; }
-    else if (this.shX <= SH_A) { this.shX = SH_A; this.shDir = 1; }
-    this.shadow.position.set(this.shX, 1.6, CZ);
-    if (this.actor) {
-      this.actor.object.position.set(this.ax, 0, CZ);
-      this.actor.object.rotation.y = this.adir > 0 ? Math.PI / 2 : -Math.PI / 2;
-      if (cam.distanceToSquared(this.actor.object.position) < 120 * 120) {
-        this.actor.locomote(1.3);
-        this.actor.update(dt);
-      }
-    }
+    this.camX += this.camDir * CAM_SPEED * d;
+    if (this.camX >= TRACK_B) { this.camX = TRACK_B; this.camDir = -1; }
+    else if (this.camX <= TRACK_A) { this.camX = TRACK_A; this.camDir = 1; }
+    this.dolly.position.x = this.camX;
+    this.cooldown = Math.max(0, this.cooldown - d);
+    if (this.director && cam.distanceToSquared(this.director.object.position) < 120 * 120) this.director.update(dt);
 
     this.tickAcc += d;
     if (this.tickAcc >= 0.1) {
       this.tickAcc = 0;
       this.left -= 0.1;
       if (this.left <= 0) { this.endShoot(false); return; }
-      const dxS = this.ax - this.shX;
-      this.inShadow = dxS * dxS < SH_HALF * SH_HALF;
-      this.ring.set(this.ax, 0.1, CZ, this.inShadow ? 2.5 : 1.6);
-      this.ring.setColor(this.inShadow ? 0x7dff5a : 0xffc93d);
-      this.ring.setVisible(true);
-      this.tallyMat.emissiveIntensity = this.inShadow ? 2.2 : 0.7;
-      this.shadowMat.opacity = this.inShadow ? 0.55 : 0.38;
-      this.setHud(this.inShadow ? `SHADOW ON HIM - ROLL NOW ${this.takes}/${NEED} - ${Math.ceil(this.left)}s` : `FILM CREW ${this.takes}/${NEED} - ${Math.ceil(this.left)}s`);
+      const dxF = p.x - this.camX, dzF = p.z - CZ;
+      this.inFrame = !this.game.player.vehicle && Math.abs(dxF) <= FRAME_HALF && Math.abs(dzF) <= FRAME_Z;
+      this.ring.set(this.camX, 0.1, CZ, 3);
+      this.ring.setColor(this.inFrame ? 0x7dff5a : 0xffc93d);
+      this.setHud(this.inFrame ? `IN FRAME - hold ${this.takes}/${NEED} - ${Math.ceil(this.left)}s` : `OUT OF FRAME - follow the dolly ${this.takes}/${NEED} - ${Math.ceil(this.left)}s`);
     }
 
-    const p = this.game.player.position;
-    if (!this.game.dead && !this.game.player.vehicle && (p.x - CX) ** 2 + (p.z - CZ) ** 2 < 144) {
+    if (!this.game.dead && !this.game.player.vehicle && distSq < 324) {
       (this.game as any).interact?.offer({
-        id: 'docks-yard-film-crew-roll', x: CX, y: 1, z: CZ, r: 12, priority: 3,
-        label: this.inShadow ? `Roll the take - ${this.takes}/${NEED}` : 'Roll (sunlit: costs 10s)',
-        act: () => this.roll(),
+        id: 'docks-yard-film-crew-take', x: CX, y: 1, z: CZ, r: 18, priority: 3, hold: 1.2,
+        label: this.inFrame ? `Hold the take - ${this.takes}/${NEED}` : 'Hold (out of frame: costs 10s)',
+        act: () => this.completeTake(),
       });
     }
     this.game.frameBlips.push(this.blip);
   }
 
   debug() {
-    return { active: this.active, visible: this.group.visible, takes: this.takes, inShadow: this.inShadow, left: Math.max(0, Math.round(this.left)) };
+    return { active: this.active, visible: this.group.visible, takes: this.takes, inFrame: this.inFrame, left: Math.max(0, Math.round(this.left)) };
   }
 
   dispose() {
@@ -295,8 +296,7 @@ export class DocksYardFilmCrew implements System {
     this.live.visible = false;
     this.removeCar();
     this.ring.remove();
-    this.tallyMat.dispose();
-    this.shadowMat.dispose();
+    this.lampMat.dispose();
     for (const g of this.myGeos) g.dispose();
     this.game.gfx.scene.remove(this.group);
     this.game.gfx.scene.remove(this.live);

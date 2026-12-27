@@ -18,7 +18,7 @@ import { inst } from '../render/SharedInst';
  * Teardown: `dispose()` when the class has one, then a generic sweep of everything recorded while the feature constructed
  * or updated: Object3D.add (objects removed + geometry/material/texture disposed), Rapier bodies/colliders, DOM nodes,
  * addEventListener, setTimeout/setInterval, bus.on handlers, and game properties it set (restored). Any throw = quarantine
- * (never retried this session, logged to game.errors). Inert on desktop / stream (no lazy registry there).
+ * (never retried this session, logged to game.errors). Desktop builds also supply a registry of clean, small side activities. The live stream has its own policy.
  * `?stream=0` disables streaming; `?census` exposes the census API (tools/qa/census/census.mjs) and streams nothing.
  */
 type Factory = (g: Game) => System;
@@ -35,9 +35,9 @@ interface Rec {
 }
 
 const Q = new URLSearchParams(location.search);
-const REND_BUDGET = 1400;   // census renderables
-const CALLS_STOP = 1500;    // live draw calls (safety net; streamed renderables are capped by REND_BUDGET): no loads above this
-const CALLS_SHED = 1800;    // ... and shed the least useful feature above this
+const REND_BUDGET = IS_MOBILE ? 1400 : 5400;   // census renderables
+const CALLS_STOP = IS_MOBILE ? 1500 : 5200;    // live draw calls (safety net; streamed renderables are capped by REND_BUDGET): no loads above this
+const CALLS_SHED = IS_MOBILE ? 1800 : 5800;    // ... and shed the least useful feature above this
 const LOAD_PAD = 150;       // load when within anchor r + this (m)
 const UNLOAD_PAD = 260;     // park when beyond anchor r + this (m)
 /** ALIVE budget (phones): at most MAX_ALIVE features exist at once, active or parked (`?streamalive=N`). Until 12-24 the limit was 40
@@ -47,14 +47,14 @@ const UNLOAD_PAD = 260;     // park when beyond anchor r + this (m)
  *  - a parked feature is torn down only when its slot is needed, the farthest first, never together with a build;
  *  - not built again for REBUILD_S after a teardown (no slot fights: they made the first version climb to 3.8 GB on WebKit);
  *  - while driving, nothing whose construction is known to take more than BUILD_MS. */
-const MAX_ALIVE = Math.max(4, +(Q.get('streamalive') ?? '') || 40);
+const MAX_ALIVE = Math.max(4, +(Q.get('streamalive') ?? '') || (IS_MOBILE ? 40 : 112));
 /** 0 = no limit of builds per page life (tests: `?streamlife=40` = the old behaviour's bound) */
 const MAX_BUILDS = Math.max(0, +(Q.get('streamlife') ?? '') || 0);
 const LOOK_S = 4, LOOK_MAX = 130, SWAP_MARGIN = 70, SWAP_EDGE = 40, REBUILD_S = 40;
 const LATER = IS_MOBILE && !Q.has('census'); // teardown: GPU disposal waits for later frames
 const BUILD_MS = 30, DRIVING = 6; // ms, m/s
-const HEAP_ALL = 220;       // MB census heap of all features alive
-const MAX_ACTIVE = 32;      // unparked features at once
+const HEAP_ALL = IS_MOBILE ? 220 : 450;       // MB census heap of all features alive
+const MAX_ACTIVE = IS_MOBILE ? 32 : 84;      // unparked features at once
 const GLOBALS = Q.get('globals') === '1';
 const LEAKCHECK = Q.has('leakcheck');
 const SWEEP = Q.get('unloadsweep') !== '0'; // engine caches forget unloaded features (UnloadSweep.ts); 0 = before / after tests
@@ -150,7 +150,8 @@ export class FeatureStreamer implements System {
     // ON for phones by default again (SAFARI QA acceptance, build 9421d305, never-unload + 40 builds per page life: real
     // WebKit 15-min map-wide tour, touring phone 1371 -> 1826 MB, geometries plateau, 40 loads / 0 unloads). `?stream=0` = off.
     // History: v1 (unload/rebuild churn) climbed to 3.8 GB on the same route and was switched off.
-    this.active = IS_MOBILE && Q.get('stream') !== '0';
+    this.active = IS_MOBILE ? Q.get('stream') !== '0'
+      : !STREAM_POLICY && !!(globalThis as any).__HB_FEATURES;
     // the GPU sweep (evict geometry / textures hidden for 45 s, three re-uploads on next draw) runs on EVERY phone, streaming
     // or not: a `?stream=0` drive-around climbed 419 -> 1641 uploaded geometries without it
     if (IS_MOBILE || STREAM_POLICY || this.census || Q.has('gpustats')) hookGpu(game);
@@ -185,12 +186,12 @@ export class FeatureStreamer implements System {
   update(dt: number): void {
     pumpSweeps();
     if (STREAM_POLICY && this.gpuSweep && !this.census) this.streamSweep();
-    if (this.census || !IS_MOBILE) return;
-    if (this.gpuSweep && performance.now() >= this.nextSweep) { this.nextSweep = performance.now() + SWEEP_EVERY; this.sweepGeometries(); }
+    if (this.census || (!IS_MOBILE && !this.active)) return;
+    if (IS_MOBILE && this.gpuSweep && performance.now() >= this.nextSweep) { this.nextSweep = performance.now() + SWEEP_EVERY; this.sweepGeometries(); }
     if (!this.active) return;
     if (this.paused) return;
     this.cool -= dt;
-    if (++this.tick % 15 !== 0) return; // ~4 Hz
+    if (++this.tick % (IS_MOBILE ? 15 : 8) !== 0) return; // ~4 Hz
     const g = this.game, p = g.player?.position;
     if (!p || !g.started) return;
     const [lx, lz, speed] = this.lookAhead(p.x, p.z);
@@ -263,6 +264,8 @@ export class FeatureStreamer implements System {
 
   /** what may stream on this device (the census does not change within a page life) */
   private candidates() {
+    // Registry construction is synchronous and complete before the first tick.
+    if (this.candN > 0) return this.cand;
     const reg = this.registry(), n = Object.keys(reg).length;
     if (n !== this.candN) { this.candN = n; this.cand = []; for (const k in reg) { const c = this.allowed(k); if (c) this.cand.push([k, c]); } }
     return this.cand;
@@ -331,7 +334,7 @@ export class FeatureStreamer implements System {
       }
       this.apps.building(name, () => this.construct(name, f)); // its phone apps end with it (they kept every unloaded feature in memory)
       const ms = this.loaded.get(name)?.loadMs ?? 0; // spreads construction cost over frames; a drive needs the cheap ones quickly
-      this.cool = ms < 6 ? 0.4 : ms < 15 ? 0.8 : 1.2;
+      this.cool = IS_MOBILE ? (ms < 6 ? 0.4 : ms < 15 ? 0.8 : 1.2) : (ms < 6 ? 0.08 : ms < 15 ? 0.2 : 0.6);
       return true;
     } catch (e) { this.fail(name, 'load', e); return false; }
     finally { this.pending = null; }

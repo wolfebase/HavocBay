@@ -103,7 +103,7 @@ export class Kit {
 /** Night glow from the baked vertex colour (GLOW above): all four glow buckets share this one material. */
 const GLOW_HOOK: Hook = (s) => {
   s.fragmentShader = s.fragmentShader.replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
-    totalEmissiveRadiance += vColor * (0.12 + 1.6 * uNight);`);
+    totalEmissiveRadiance += vColor.rgb * (0.12 + 1.6 * uNight);`);
 };
 /** Board-and-batten siding on vertical faces: 0.3 m boards with tone variation, raised battens, paint wear to grey wood. */
 const BOARDS_HOOK = (s: THREE.WebGLProgramParametersWithUniforms) => {

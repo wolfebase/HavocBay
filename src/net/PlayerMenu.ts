@@ -3,7 +3,7 @@
  * Hold Tab (hud mode `play`, no other panel open) for a right-side player
  * list sorted by distance; click while holding to pin it. Clicking a name
  * opens actions: Mute (client only), Block (net.blocked + {t:'block'}),
- * Report (reason picker, ctx from game.chat.recent(40)), Add friend and
+ * Report (reason picker, server-sourced context), Add friend and
  * Invite to party. Zero cost in net `off` mode: no DOM, update() returns.
  * Social state persists in game.profile ns `online.social`, the same keys
  * ChatUI / ChatBubbles / Nameplates already read (muted / blocked names,
@@ -51,6 +51,20 @@ export class PlayerMenu implements System {
     this.active = true;
     this.loadSocial();
     this.buildDom();
+    net.on?.('blocks', (msg: any) => {
+      if (!Array.isArray(msg?.ids)) return;
+      this.blockedIds.clear();
+      if (!(net.blocked instanceof Set)) net.blocked = new Set<number>();
+      net.blocked.clear();
+      for (const id of msg.ids) if (Number.isInteger(id)) { this.blockedIds.add(id); net.blocked.add(id); }
+      (this.game as any).chat?.refreshRoster?.();
+    });
+    net.on?.('leave', (m: any) => { this.blockedIds.delete(m.id); net.blocked?.delete(m.id); });
+    net.on?.('sys', (msg: any) => {
+      if (msg.notice === 'report' && msg.text?.startsWith('Report received')) {
+        this.reported++; this.pSet('reports', this.reported);
+      }
+    });
     net.on?.('pong', (msg: any) => { if (typeof msg?.c === 'number') this.lastRtt = Math.max(0, performance.now() - msg.c); });
     net.on?.('leave', (msg: any) => { if (typeof msg?.id === 'number' && msg.id === this.selectedId) { this.selectedId = null; this.reportMode = false; this.renderActions(); } });
     window.addEventListener('keydown', (e) => {
@@ -87,8 +101,7 @@ export class PlayerMenu implements System {
     if (Array.isArray(muted)) for (const n of muted) if (typeof n === 'string' && n) this.muted.add(n.toLowerCase());
     const blocked = this.pGet<string[]>('blocked', []);
     if (Array.isArray(blocked)) for (const n of blocked) if (typeof n === 'string' && n) this.blockedNames.add(n.toLowerCase());
-    const ids = this.pGet<number[]>('blockedIds', []);
-    if (Array.isArray(ids)) for (const id of ids) if (typeof id === 'number') this.blockedIds.add(id);
+    // A short-lived room ID may belong to a different player on the next visit.
     const friends = this.pGet<number[]>('friends', []);
     if (Array.isArray(friends)) for (const id of friends) if (typeof id === 'number') this.friends.add(id);
     this.reported = this.pGet<number>('reports', 0) || 0;
@@ -99,7 +112,7 @@ export class PlayerMenu implements System {
   private saveNames(): void {
     this.pSet('muted', [...this.muted]);
     this.pSet('blocked', [...this.blockedNames]);
-    this.pSet('blockedIds', [...this.blockedIds]);
+    this.pSet('blockedIds', []);
     this.pSet('friends', [...this.friends]);
   }
 
@@ -308,6 +321,7 @@ export class PlayerMenu implements System {
     const isBlocked = this.blockedIds.has(target.id) || this.blockedNames.has(name.toLowerCase());
     this.act(el, isMuted ? 'Unmute' : 'Mute', () => this.toggleMute(target));
     this.act(el, isBlocked ? 'Unblock' : 'Block', () => this.toggleBlock(target));
+    if (!isBlocked) this.act(el, 'Direct message', () => { this.close(); (this.game as any).chat?.direct?.(target); });
     this.act(el, 'Report…', () => { this.reportMode = true; this.renderActions(); });
     this.act(el, this.friends.has(target.id) ? 'Remove friend' : 'Add friend', () => this.toggleFriend(target));
     this.act(el, this.partyInvited.has(target.id) ? 'Party invited' : 'Invite to party', () => this.inviteParty(target));
@@ -321,6 +335,11 @@ export class PlayerMenu implements System {
   }
 
   // ---- actions --------------------------------------------------------------
+
+  chatAction(id: number, action: 'mute'|'block'): void {
+    const r = this.net()?.players?.get(id);
+    if (r) { if (action === 'mute') this.toggleMute(r); else this.toggleBlock(r); }
+  }
 
   private toggleMute(r: Remote): void {
     const key = (r.name || '').toLowerCase();
@@ -340,13 +359,13 @@ export class PlayerMenu implements System {
       this.blockedIds.delete(r.id);
       if (key) this.blockedNames.delete(key);
       if (blocked instanceof Set) blocked.delete(r.id);
-      net?.sendJson?.({ t: 'block', id: r.id, on: false });
+      net?.sendJson?.({ t: 'block', id: r.id, on: false, targetName: r.name });
       this.toast(`UNBLOCKED ${r.name}`, '');
     } else {
       this.blockedIds.add(r.id);
       if (key) this.blockedNames.add(key);
       if (blocked instanceof Set) blocked.add(r.id);
-      net?.sendJson?.({ t: 'block', id: r.id, on: true });
+      net?.sendJson?.({ t: 'block', id: r.id, on: true, targetName: r.name });
       this.toast(`BLOCKED ${r.name}`, 'hidden from your world - no chat, bubbles or nameplate');
     }
     this.saveNames(); this.syncChatSets();
@@ -354,14 +373,9 @@ export class PlayerMenu implements System {
   }
 
   private doReport(r: Remote, reason: string): void {
-    let ctx: string[] = [];
-    try { const c = (this.game as any).chat?.recent?.(40); if (Array.isArray(c)) ctx = c.slice(0, 40); } catch { /* chat optional */ }
-    this.net()?.sendJson?.({ t: 'report', id: r.id, reason, ctx });
-    this.reported++;
-    this.pSet('reports', this.reported);
+    this.net()?.sendJson?.({ t: 'report', id: r.id, targetName:r.name, reason });
     this.selectedId = null;
     this.reportMode = false;
-    this.toast(`REPORT SENT - ${reason.toUpperCase()}`, `for ${r.name}; the owner reviews reports`);
     this.rebuild();
   }
 

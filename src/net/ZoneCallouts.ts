@@ -81,15 +81,14 @@ export class ZoneCallouts implements System {
   // ------------------------------------------------------------------ input
 
   private onChatKey(e: KeyboardEvent): void {
-    if (!this.active || e.key !== 'Enter' && e.code !== 'Enter') return;
+    if (!this.active || e.isComposing || e.keyCode === 229 || e.key !== 'Enter' && e.code !== 'Enter') return;
     const t = e.target as HTMLElement | null;
     if (!t || t.id !== 'hb-chat-input') return;
     const raw = ((t as HTMLInputElement).value ?? '').trim();
     if (!/^\/call(\s|$)/i.test(raw)) return;
     e.preventDefault();
-    e.stopPropagation();
-    try { (this.game as any).chat?.closeChat?.(); } catch { /* chat optional */ }
-    this.call(raw.slice(5).trim());
+    e.stopImmediatePropagation();
+    (this.game as any).chat?.sendText?.(raw);
   }
 
   /** Programmatic / test entry point, same rules as typing `/call`. */
@@ -182,6 +181,7 @@ export class ZoneCallouts implements System {
     // Loopback echoes our own sends back (id === localId); we already bubbled it.
     if (typeof msg?.id === 'number' && msg.id === net?.localId) return;
     if (typeof msg?.id !== 'number') return;
+    if ((this.game as any).chat?.isHidden?.(msg.id, String(msg.name ?? ''))) return;
     this.heard++;
     this.showBubble(msg.id, typeof msg?.name === 'string' ? msg.name : '', text.slice(5, 5 + MAX_LEN));
   }

@@ -54,7 +54,8 @@ export class CleanPlay implements System {
   private near(x: number, z: number, max = Infinity): [number, string][] {
     const fs = (this.game as any).featureStreamer, l: [number, string][] = [];
     for (const n of out) {
-      if (picked.has(n) || (TIER === 'full' ? !waiting.has(n) : !fs?.allowed?.(n))) continue;
+      if (picked.has(n)) continue;
+      if (!waiting.has(n) && !(fs?.active && fs.registry?.()[n] && fs.allowed?.(n))) continue;
       const a = CENSUS.features[n]?.a; if (!a) continue;
       const d = Math.hypot(a[0] - x, a[1] - z); if (d <= max) l.push([d, n]);
     }

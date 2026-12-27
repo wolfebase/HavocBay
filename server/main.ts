@@ -11,6 +11,8 @@ import { dirname, join } from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { WebSocketServer } from 'ws';
 import type { WebSocket } from 'ws';
+import { startNightly } from './nightly.ts';
+import { initAccounts, accounts, identity, ACCOUNT_SECONDS } from './accounts.ts';
 import { Lobby } from './lobby.ts';
 import { db, isValidToken, mintToken, parseCookies } from './db.ts';
 import { serveStatic, staticAvailable, STATIC_ROOT } from './static.ts';
@@ -39,7 +41,7 @@ export const config = {
   trustProxy: TRUST_PROXY,
   ...IP_LIMITS,
   requireTerms: process.env.REQUIRE_TERMS !== '0',
-  chatFilter: process.env.CHAT_FILTER === '1',
+  chatFilter: process.env.CHAT_FILTER !== '0',
   logChat: process.env.LOG_CHAT === '1',
   adminToken: process.env.ADMIN_TOKEN ? 'set' : 'unset',
   ipSalt: process.env.IP_SALT ? 'set' : 'unset',
@@ -56,9 +58,11 @@ export function onShutdown(fn: () => void): void { shutdownFns.push(fn); }
 process.on('uncaughtException', (e) => { console.error('[server] uncaught exception (kept running):', e); });
 process.on('unhandledRejection', (e) => { console.error('[server] unhandled rejection (kept running):', e); });
 
+initAccounts();
 export const lobby = new Lobby({ maxPlayers: config.maxPlayers, maxShards: config.maxShards, shardCap: config.shardCap });
 lobby.start();
 // [S3]: flush debounced profile writes and close SQLite before the sockets die on SIGTERM/SIGINT.
+onShutdown(startNightly(db));
 onShutdown(() => db.shutdown());
 
 let shuttingDown = false;
@@ -92,9 +96,15 @@ function handle(req: IncomingMessage, res: ServerResponse): void {
     json(res, 429, { error: 'slow down' }, req, { 'Retry-After': String(apiHits.retryAfter(info.ip)) });
     return;
   }
+  if (path.startsWith('/api/account/')) {
+    void accounts(req,res,path.slice('/api/account/'.length),config.publicOrigins,guestCookie(req),
+      () => requestGuest(req),(code,obj,headers) => json(res,code,obj,req,headers))
+      .catch(() => { if (!res.headersSent) json(res,503,{error:'Account service temporarily unavailable.'},req); });
+    return;
+  }
   if (path === '/api/session') {
     const guest = requestGuest(req);
-    json(res, 200, guest ? { name: guest.name, lastPlace: guest.profile.lastPlace } : {}, req,
+    json(res, 200, guest ? { name: guest.name, lastPlace: guest.profile.lastPlace, outfits: guest.profile.outfits, ...identity(guest.id) } : {}, req,
       { 'Cross-Origin-Resource-Policy': 'same-origin', Vary: 'Cookie' });
     return;
   }
@@ -145,14 +155,16 @@ function requestGuest(req: IncomingMessage) {
   const token = parseCookies(req.headers.cookie)[guestCookie(req)];
   if (!isValidToken(token) || token.length !== 43) return null;
   const row = db.loadPlayer(token);
-  return row && Date.now() - row.lastSeen < YEAR * 1000 ? row : null;
+  return row && Date.now() - row.lastSeen < (identity(row.id) ? ACCOUNT_SECONDS : YEAR) * 1000 ? row : null;
 }
 wss.on('headers', (headers, req) => {
   const key = guestCookie(req);
-  const token = requestGuest(req) ? parseCookies(req.headers.cookie)[key] : mintToken();
+  const row = requestGuest(req);
+  const ttl = row && identity(row.id) ? ACCOUNT_SECONDS : YEAR;
+  const token = row ? parseCookies(req.headers.cookie)[key] : mintToken();
   (req as { hbToken?: string }).hbToken = token;
   const secure = clientInfo(req).https ? '; Secure' : ''; // the browser used https (X-Forwarded-Proto from the tunnel)
-  headers.push(`Set-Cookie: ${key}=${token}; Max-Age=${YEAR}; Path=/; SameSite=Strict; HttpOnly${secure}`);
+  headers.push(`Set-Cookie: ${key}=${token}; Max-Age=${ttl}; Path=/; SameSite=Strict; HttpOnly${secure}`);
 });
 
 server.on('upgrade', (req: IncomingMessage, socket: Socket, head: Buffer) => {

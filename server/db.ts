@@ -170,6 +170,9 @@ export class PlayerDb {
     }
   }
 
+  /** Same connection for atomic guest upgrades and consistent online backups. */
+  get storage(): DatabaseSync | null { return this.db; }
+
   private prepare(): void {
     const db = this.db!;
     this.stmtByHash = db.prepare('SELECT * FROM players WHERE token_hash = ?');
@@ -286,15 +289,16 @@ export class PlayerDb {
     this.stmtProfile.run(JSON.stringify(merged), Date.now(), id);
   }
 
-  addReport(reporter: number, target: number, reason: string, ctx?: unknown): void {
-    if (!this.enabled || !this.stmtReport) return;
+  addReport(reporter: number, target: number, reason: string, ctx?: unknown): boolean {
+    if (!this.enabled || !this.stmtReport) return false;
     let ctxText = '';
     if (ctx !== undefined) {
       try { ctxText = JSON.stringify(ctx).slice(0, 2000); } catch { ctxText = ''; }
     }
     try {
       this.stmtReport.run(Date.now(), reporter, target, String(reason ?? 'other').slice(0, 120), ctxText);
-    } catch (e) { console.error('[db] addReport failed', e); }
+      return true;
+    } catch (e) { console.error('[db] addReport failed', e); return false; }
   }
 
   /** Ban an IP hash until `until` (epoch ms). Pass an already-hashed value (see hashIp). */

@@ -64,7 +64,7 @@ export class SpeedTrapBargain implements System {
     this.group.name = 'speed-trap-bargain';
     this.runGroup.name = 'speed-trap-bargain-run';
     this.runGroup.visible = false;
-    this.runGroup.add(this.runGroup);
+    this.group.add(this.runGroup);
     game.gfx.scene.add(this.group);
     this.load();
     this.build();

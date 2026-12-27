@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Game, System, Blip } from '../core/Game';
 import { CharacterModel, MODELS, randomLook } from '../entities/CharacterModel';
-import { inst, type InstHandle } from '../render/SharedInst';
+import { inst, type InstBatch, type InstHandle } from '../render/SharedInst';
 import { mats } from '../render/Mats';
 import { PAY } from './Bank';
 import { VEHICLE_SPECS, type Vehicle } from '../entities/Vehicle';
@@ -18,6 +18,7 @@ const BEAM_Y = 24;
 const VAN_X = -369, VAN_Z = 232, VAN_YAW = Math.PI / 2;
 const RAM_SPEED = 12, HITS_TO_CRACK = 3, HIT_R = 4.6, REARM_R = 7, HIT_COOL = 1, SLOW_PENALTY = 10;
 const _vanF = new THREE.Vector3(), _vanL = new THREE.Vector3(), _vanP = new THREE.Vector3(), _pvF = new THREE.Vector3();
+const _m4 = new THREE.Matrix4(), _q0 = new THREE.Quaternion(), _pv = new THREE.Vector3(), _sv = new THREE.Vector3(), _col = new THREE.Color();
 const CONTAINERS: ReadonlyArray<{ x: number; z: number; color: number }> = [
   { x: -389, z: 195, color: 0xc23b2a }, { x: -349, z: 195, color: 0x2a6ab0 }, { x: -389, z: 215, color: 0xd8a02a }, { x: -349, z: 215, color: 0x3a9a4a },
 ];
@@ -45,46 +46,24 @@ export class HarbourCraneLiftHeist implements System {
   static anchor = { x: CX, z: CZ, r: 130 };
   private group = new THREE.Group();
   private disposed = false;
-  // Only four materials in this file: shared vertex-colour standing, glow, sign, spare (containers + cage).
+  // Only four materials in this file: shared vertex-colour standing, glow, sign, spare (containers + hook).
   private standMat = mats.std({ vertexColors: true, roughness: 0.6, metalness: 0.4 });
   private glowMat = mats.basic({ vertexColors: true, toneMapped: false });
   private spareMat = mats.unique({ vertexColors: true, roughness: 0.55, metalness: 0.45 });
-  private signMat: THREE.MeshBasicMaterial | null = null;
-  private signTex: THREE.CanvasTexture | null = null;
-  private cage: THREE.Mesh;
-  private cageXShown = NaN;
-  private cageLenShown = NaN;
-  private groupVisShown = true;
-  private guardVisShown = false;
-  private active = false;
-  private phase: 'hook' | 'swing' | 'van' = 'hook';
-  private idx = 0;
-  private done = 0;
-  private timeLeft = 0;
-  private swingT = 0;
-  private swingDur = SWING_BASE;
-  private fromX = 0; private fromZ = 0;
-  private swayAmp = 0.25;
-  private swayT = SWAY_EVERY;
-  private guardCd = 0;
-  private hzAcc = 0;
-  private best = 0;
-  private dockYardSeen = false;
-  private containers: THREE.Mesh[] = [];
-  private guard: CharacterModel | null = null;
-  private guardWp = 0;
+  private signMat: THREE.MeshBasicMaterial | null = null; private signTex: THREE.CanvasTexture | null = null;
+  private hookBoxes!: InstBatch; private hookPole!: InstBatch; private containerBatch!: InstBatch;
+  private containerPos: Array<{ x: number; y: number; z: number; landed: boolean }> = [];
+  private hookXShown = NaN; private hookLenShown = NaN; private groupVisShown = true; private guardVisShown = false;
+  private active = false; private phase: 'hook' | 'swing' | 'van' = 'hook';
+  private idx = 0; private done = 0; private timeLeft = 0; private swingT = 0; private swingDur = SWING_BASE;
+  private fromX = 0; private fromZ = 0; private swayAmp = 0.25; private swayT = SWAY_EVERY; private guardCd = 0; private hzAcc = 0;
+  private best = 0; private dockYardSeen = false;
+  private guard: CharacterModel | null = null; private guardWp = 0;
   private guardX = GUARD_WP[0].x; private guardZ = GUARD_WP[0].z;
-  private startRing!: InstHandle;
-  private targetRing!: InstHandle;
-  private bargeRing!: InstHandle;
-  private vanRing!: InstHandle;
-  private van: Vehicle | null = null;
-  private vanHits = 0;
-  private vanArmed = true;
-  private vanCool = 0;
+  private startRing!: InstHandle; private targetRing!: InstHandle; private bargeRing!: InstHandle; private vanRing!: InstHandle;
+  private van: Vehicle | null = null; private vanHits = 0; private vanArmed = true; private vanCool = 0;
   private blip: Blip = { x: CONTAINERS[0].x, z: CONTAINERS[0].z, color: '#ffd23f', size: 9 };
-  private hud: HTMLDivElement | null = null;
-  private lastHud = '';
+  private hud: HTMLDivElement | null = null; private lastHud = '';
   private hookPaid: boolean[] = [false, false, false, false];
 
   constructor(private game: Game) {
@@ -99,10 +78,8 @@ export class HarbourCraneLiftHeist implements System {
     this.targetRing = inst.add('ring', { x: CONTAINERS[0].x, y: 0.08, z: CONTAINERS[0].z, scale: 3.4, color: 0xffd23f, owner: this.group, visible: false });
     this.bargeRing = inst.add('ring', { x: BARGE.x, y: 0.35, z: BARGE.z, scale: 7, color: 0x3cdc5a, owner: this.group, visible: false });
     this.vanRing = inst.add('ring', { x: VAN_X, y: 0.06, z: VAN_Z, scale: 2.2, color: 0xff5533, owner: this.group, visible: false });
-    this.cage = new THREE.Mesh(this.buildCage(6), this.spareMat);
-    this.cage.name = 'harbour-crane-cage'; this.cage.castShadow = false;
-    this.cage.position.set(CX, BEAM_Y, CZ); this.cageXShown = CX; this.cageLenShown = 6;
-    this.group.add(this.cage);
+    this.buildHook();
+    this.setCage(CX, 6);
     const guard = new CharacterModel(MODELS.man);
     guard.applyLook(randomLook('worker', false, () => 0.51));
     guard.object.position.set(this.guardX, 0, this.guardZ); guard.object.visible = false;
@@ -166,45 +143,58 @@ export class HarbourCraneLiftHeist implements System {
     this.signMat = face.material as THREE.MeshBasicMaterial;
   }
 
-  private buildCage(cableLen: number): THREE.BufferGeometry {
-    const p: THREE.BufferGeometry[] = [];
-    box(p, 0, 0, 0, 1.8, 1.1, 2, 0x2a2c30);
-    cyl(p, 0, -0.55 - cableLen / 2, 0, 0.05, cableLen, 0x1c1e20, 5);
-    box(p, 0, -0.55 - cableLen - 0.18, 0, 5.6, 0.35, 2.4, 0x2a2c30);
-    const geo = mergeGeometries(p, false);
-    p.forEach((x) => x.dispose());
-    return geo ?? new THREE.BoxGeometry(1.8, 1.1, 2);
+  // Moving hook: one SharedInst batch of boxes (trolley + hook platform) and one pole batch (the cable).
+  private buildHook(): void {
+    this.hookBoxes = inst.batch('box', 2, { owner: this.group });
+    this.hookPole = inst.batch('pole', 1, { owner: this.group });
+    this.hookBoxes.setColorAt(0, _col.setHex(0x2a2c30));
+    this.hookBoxes.setColorAt(1, _col.setHex(0x2a2c30));
+    this.hookPole.setColorAt(0, _col.setHex(0x1c1e20));
   }
 
   private setCage(x: number, cableLen: number): void {
-    const q = Math.max(0.5, Math.round(cableLen * 4) / 4);
-    if (q !== this.cageLenShown) { const old = this.cage.geometry; this.cage.geometry = this.buildCage(q); this.cageLenShown = q; old.dispose(); }
-    if (x !== this.cageXShown) { this.cage.position.x = x; this.cageXShown = x; }
+    const len = Math.max(0.5, cableLen);
+    if (x === this.hookXShown && len === this.hookLenShown) return;
+    this.hookXShown = x; this.hookLenShown = len;
+    _m4.compose(_pv.set(x, BEAM_Y, CZ), _q0, _sv.set(1.8, 1.1, 2)); this.hookBoxes.setMatrixAt(0, _m4);
+    _m4.compose(_pv.set(x, BEAM_Y - 0.55 - len - 0.18, CZ), _q0, _sv.set(5.6, 0.35, 2.4)); this.hookBoxes.setMatrixAt(1, _m4);
+    _m4.compose(_pv.set(x, BEAM_Y - 0.55, CZ), _q0, _sv.set(0.05, len, 0.05)); this.hookPole.setMatrixAt(0, _m4);
   }
 
   private setGroupVisible(v: boolean): void { if (v !== this.groupVisShown) { this.groupVisShown = v; this.group.visible = v; } }
   private setGuardVisible(v: boolean): void { if (this.guard && v !== this.guardVisShown) { this.guardVisShown = v; this.guard.object.visible = v; } }
 
+  // All four containers: one SharedInst batch, one vertex-colour geometry (white body, dark ribs),
+  // per-instance colour carries the container colour (greener once landed).
   private buildContainers(): void {
-    for (let i = 0; i < CONTAINERS.length; i++) {
+    if (!inst.hasKind('harbour-container')) {
       const p: THREE.BufferGeometry[] = [];
-      box(p, 0, 0, 0, 6.06, 2.6, 2.44, CONTAINERS[i].color);
-      for (const rx of [-2.2, 0, 2.2]) box(p, rx, 1.42, 0, 0.5, 0.22, 2.5, 0x1c1e20);
+      box(p, 0, 0, 0, 6.06, 2.6, 2.44, 0xffffff);
+      for (const rx of [-2.2, 0, 2.2]) box(p, rx, 1.42, 0, 0.5, 0.22, 2.5, 0x2e2e2e);
       const geo = mergeGeometries(p, false); p.forEach((x) => x.dispose());
-      if (!geo) continue;
-      const mesh = new THREE.Mesh(geo, this.spareMat);
-      mesh.position.set(CONTAINERS[i].x, 1.3, CONTAINERS[i].z); mesh.castShadow = false; mesh.receiveShadow = true;
-      this.containers.push(mesh); this.group.add(mesh);
+      if (geo) inst.defineKind('harbour-container', geo, this.spareMat);
+    }
+    this.containerBatch = inst.batch('harbour-container', CONTAINERS.length, { owner: this.group });
+    for (let i = 0; i < CONTAINERS.length; i++) {
+      this.containerPos.push({ x: NaN, y: NaN, z: NaN, landed: true }); // NaN/true force the first write
+      this.setContainer(i, CONTAINERS[i].x, 1.3, CONTAINERS[i].z);
+      this.setContainerColor(i, false);
     }
   }
 
-  private tintContainer(i: number, landed: boolean): void {
-    const attr = this.containers[i]?.geometry.getAttribute('color'); if (!attr) return;
-    _tintC.setHex(CONTAINERS[i].color);
-    if (landed) _tintC.lerp(new THREE.Color(0x3cdc5a), 0.5);
-    const a = attr.array as Float32Array;
-    for (let k = 0; k < a.length; k += 3) { a[k] = _tintC.r; a[k + 1] = _tintC.g; a[k + 2] = _tintC.b; }
-    attr.needsUpdate = true;
+  private setContainer(i: number, x: number, y: number, z: number): void {
+    const s = this.containerPos[i]; if (!s) return;
+    if (s.x === x && s.y === y && s.z === z) return;
+    s.x = x; s.y = y; s.z = z;
+    _m4.compose(_pv.set(x, y, z), _q0, _sv.set(1, 1, 1)); this.containerBatch.setMatrixAt(i, _m4);
+  }
+
+  private setContainerColor(i: number, landed: boolean, force = false): void {
+    const s = this.containerPos[i]; if (!s || (!force && s.landed === landed)) return;
+    s.landed = landed;
+    _col.setHex(CONTAINERS[i].color);
+    if (landed) _col.lerp(new THREE.Color(0x3cdc5a), 0.5);
+    this.containerBatch.setColorAt(i, _col);
   }
 
   private start(): void {
@@ -214,9 +204,9 @@ export class HarbourCraneLiftHeist implements System {
     this.removeVan(); this.vanHits = 0; this.vanArmed = true; this.vanCool = 0;
     this.vanRing.setVisible(false);
     this.hookPaid = [false, false, false, false];
-    for (let i = 0; i < this.containers.length; i++) {
-      this.containers[i].position.set(CONTAINERS[i].x, 1.3, CONTAINERS[i].z);
-      this.tintContainer(i, false);
+    for (let i = 0; i < CONTAINERS.length; i++) {
+      this.setContainer(i, CONTAINERS[i].x, 1.3, CONTAINERS[i].z);
+      this.setContainerColor(i, false);
     }
     this.startRing.setVisible(false);
     this.targetRing.set(CONTAINERS[0].x, 0.08, CONTAINERS[0].z, 3.4).setVisible(true);
@@ -244,8 +234,8 @@ export class HarbourCraneLiftHeist implements System {
 
   private land(): void {
     const slot = BARGE_SLOTS[this.idx];
-    this.containers[this.idx].position.set(slot.x, 2.95, slot.z);
-    this.tintContainer(this.idx, true);
+    this.setContainer(this.idx, slot.x, 2.95, slot.z);
+    this.setContainerColor(this.idx, true);
     this.done++;
     this.bargeRing.setVisible(false);
     this.blip.color = '#ffd23f';
@@ -258,8 +248,8 @@ export class HarbourCraneLiftHeist implements System {
   }
 
   private drop(): void {
-    this.containers[this.idx].position.set(CONTAINERS[this.idx].x, 1.3, CONTAINERS[this.idx].z);
-    this.tintContainer(this.idx, false);
+    this.setContainer(this.idx, CONTAINERS[this.idx].x, 1.3, CONTAINERS[this.idx].z);
+    this.setContainerColor(this.idx, false);
     this.phase = 'hook';
     this.bargeRing.setVisible(false);
     this.targetRing.set(CONTAINERS[this.idx].x, 0.08, CONTAINERS[this.idx].z, 3.4);
@@ -411,7 +401,7 @@ export class HarbourCraneLiftHeist implements System {
       const x = this.fromX + (slot.x - this.fromX) * e + sway * 0.4;
       const z = this.fromZ + (slot.z - this.fromZ) * e + sway;
       const y = 1.3 + Math.sin(k * Math.PI) * (BEAM_Y - 6);
-      this.containers[this.idx].position.set(x, y, z);
+      this.setContainer(this.idx, x, y, z);
       this.setCage(THREE.MathUtils.clamp(x, CX - 10, CX + 10), Math.max(0.5, BEAM_Y - 1.1 - y));
       if (this.swingT >= this.swingDur) {
         if (this.swingDur > SWING_MAX && this.swayAmp > 0.8) this.drop();
@@ -450,7 +440,13 @@ export class HarbourCraneLiftHeist implements System {
 
   update(dt: number): void {
     const cam = this.game.gfx.camera.position;
-    if ((cam.x - CX) ** 2 + (cam.z - CZ) ** 2 > NEAR * NEAR) return;
+    if ((cam.x - CX) ** 2 + (cam.z - CZ) ** 2 > NEAR * NEAR) {
+      // Over 300 m from the feature: nothing here can be within 60 m of the camera.
+      // Hide only if the player is also clear, then do no other work this frame.
+      const p = this.game.player.position;
+      if ((p.x - CX) ** 2 + (p.z - CZ) ** 2 > 60 * 60) this.setGroupVisible(false);
+      return;
+    }
     this.setGroupVisible(true);
     if (!this.active) {
       this.setCage(CX, 6);
@@ -477,7 +473,7 @@ export class HarbourCraneLiftHeist implements System {
     return {
       active: this.active, visible: this.group.visible, phase: this.phase, idx: this.idx, done: this.done,
       timeLeft: Math.ceil(this.timeLeft), swayAmp: +this.swayAmp.toFixed(2), open: this.open(),
-      best: this.best, dockYard: this.dockYardSeen, containers: this.containers.length,
+      best: this.best, dockYard: this.dockYardSeen, containers: this.containerPos.length,
       van: !!this.van, vanHits: this.vanHits,
     };
   }
@@ -488,7 +484,9 @@ export class HarbourCraneLiftHeist implements System {
     this.removeVan();
     this.game.gfx.scene.remove(this.group);
     this.group.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh) m.geometry.dispose(); });
-    this.spareMat.dispose(); this.signMat?.dispose(); this.signTex?.dispose();
+    // spareMat stays: it backs the shared 'harbour-container' kind registered in the pool.
+    this.signMat?.dispose(); this.signTex?.dispose();
+    this.hookBoxes.dispose(); this.hookPole.dispose(); this.containerBatch.dispose();
     this.startRing.remove(); this.targetRing.remove(); this.bargeRing.remove(); this.vanRing.remove();
     this.hud?.remove();
     delete (this.game as any).harbourCraneLiftHeist;
