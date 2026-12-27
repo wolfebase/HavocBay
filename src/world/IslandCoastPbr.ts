@@ -47,9 +47,8 @@ function colBox(w: number, h: number, d: number, x: number, y: number, z: number
   return g;
 }
 
-/** Non-indexed disc tinted wet-dark at the centre fading to dry sand at the rim. */
-function tintDisc(g: THREE.BufferGeometry, r: number): THREE.BufferGeometry {
-  const geo = g.toNonIndexed();
+/** Keep the circle indexed to merge with the rocks, logs and sign without duplicating vertices. */
+function tintDisc(geo: THREE.CircleGeometry, r: number): THREE.BufferGeometry {
   const pos = geo.attributes.position;
   const col = new Float32Array(pos.count * 3);
   _c.setHex(0x9c8a64); _c2.setHex(0xdcc99f);
